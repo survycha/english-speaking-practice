@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>英语口语练习</title>
+  <script src="/recorder.js" defer></script>
+  <style>
+    :root {
+      color-scheme: light;
+      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      color: #172b28;
+      background: #f1f4ee;
+      line-height: 1.55;
+      --muted: #46605a;
+      --border: #cedbd3;
+      --accent: #135846;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; }
+    main { max-width: 1120px; margin: 0 auto; padding: 34px 32px 50px; }
+    header { display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 8px 16px; margin-bottom: 24px; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.15; letter-spacing: -.04em; }
+    h2 { font-size: 1.22rem; }
+    .practice-progress { min-height: 1.55em; margin-top: 10px; color: var(--muted); font-size: clamp(1rem, 2.5vw, 1.12rem); }
+    .background-setting { margin-left: auto; max-width: 15rem; text-align: right; }
+    .background-setting label { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; font-size: .9rem; }
+    .background-setting input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    .background-setting .status { min-height: 0; margin: 0; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; align-items: start; }
+    .panel {
+      min-width: 0;
+      height: 30rem;
+      padding: 24px;
+      overflow: auto;
+      scrollbar-gutter: stable;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 18px;
+    }
+    .ai-panel { grid-column: 1 / -1; height: 24rem; }
+    label { font-weight: 650; }
+    .hint, .status { color: var(--muted); font-size: .9rem; }
+    .hint { margin-top: 6px; }
+    .practice-modes { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 12px; padding: 3px; width: fit-content; border: 1px solid var(--border); border-radius: 10px; background: #f4f7f1; }
+    .practice-modes input, .practice-modes legend { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); }
+    .practice-modes label { padding: 5px 12px; border-radius: 7px; color: var(--muted); font-size: .9rem; cursor: pointer; }
+    .practice-modes input:checked + label { background: var(--accent); color: #fff; }
+    .practice-modes input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .practice-modes input:disabled + label { cursor: default; }
+    textarea {
+      display: block;
+      width: 100%;
+      min-height: 98px;
+      margin-top: 8px;
+      padding: 13px 15px;
+      resize: vertical;
+      font: inherit;
+      font-size: 1.06rem;
+      color: inherit;
+      background: #fafbf8;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .recording-layout { display: grid; gap: 16px; align-items: center; margin-top: 14px; }
+    .recording-layout:has(.model-avatar:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(66px, 11vw, 130px); }
+    .record-controls { display: flex; flex-wrap: wrap; gap: 10px; }
+    .model-avatar { display: block; width: 100%; max-height: 13rem; object-fit: contain; }
+    button {
+      min-height: 44px;
+      padding: 8px 16px;
+      font: inherit;
+      font-weight: 600;
+      color: var(--accent);
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      cursor: pointer;
+    }
+    button:not(:disabled):hover { background: #e9f3ed; }
+    .primary { color: #fff; background: var(--accent); border-color: var(--accent); }
+    .primary:not(:disabled):hover { background: #0c4637; }
+    button:disabled { color: #586963; background: #edf2ee; border-color: #e1e9e3; cursor: default; }
+    textarea:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible, audio:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .status { min-height: 1.5em; margin-top: 10px; overflow-wrap: anywhere; }
+    audio { display: block; max-width: 100%; width: 100%; height: 44px; margin-top: 14px; }
+    .assess-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding-top: 14px; margin-top: 14px; border-top: 1px solid var(--border); }
+    .save-audio { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: .9rem; }
+    .save-audio input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+    .result {
+      margin: 14px 0 0;
+      padding: 14px 16px;
+      max-height: 58vh;
+      overflow: auto;
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      background: #f4f7f1;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font: .88rem/1.6 ui-monospace, Consolas, "Microsoft YaHei UI", monospace;
+    }
+    .recording-download { display: inline-block; margin-top: 8px; color: var(--accent); font-weight: 600; }
+    .model-note { margin-top: 12px; }
+    .practice-history { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+    .practice-heading, .practice-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+    .practice-count { margin-left: 6px; font-size: .88rem; font-weight: 500; color: var(--muted); }
+    .practice-list { list-style: none; margin: 12px 0 0; padding: 0; max-height: 19rem; overflow: auto; }
+    .practice-item { padding: 9px 3px; border-top: 1px solid var(--border); }
+    .practice-name { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; font-weight: 600; }
+    .practice-type { color: var(--muted); font-size: .8rem; }
+    .practice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+    .practice-history button { min-height: 40px; padding: 6px 10px; font-size: .9rem; }
+    .practice-actions [data-action="delete"]:not(:disabled) { color: #8e382c; }
+    .practice-detail { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
+    .practice-detail .result { max-height: 23rem; }
+    .practice-history .status:empty { min-height: 0; margin-top: 0; }
+    .ai-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+    .ai-control { display: grid; gap: 5px; max-width: 100%; font-size: .9rem; }
+    .ai-control select {
+      width: 100%;
+      min-height: 44px;
+      min-width: 10rem;
+      padding: 8px 10px;
+      font: inherit;
+      color: inherit;
+      background: #fafbf8;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+    }
+    .ai-control select:disabled { color: #586963; background: #edf2ee; }
+    .ai-response { margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .ai-task { margin-top: 14px; padding: 12px 14px; background: #f4f7f1; border: 1px solid var(--border); border-radius: 10px; }
+    .ai-task h3 { margin: 0 0 6px; font-size: .92rem; }
+    .ai-task-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+    @media (max-width: 730px) {
+      main { padding: 34px 18px 32px; }
+      header { margin-bottom: 22px; }
+      .grid { grid-template-columns: 1fr; gap: 16px; }
+      .panel { padding: 20px; }
+      .recording-layout:has(.model-avatar:not([hidden])) { grid-template-columns: minmax(0, 1fr) clamp(66px, 19vw, 130px); }
+      .ai-panel { height: 26rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>英语口语练习</h1>
+        <p class="practice-progress" id="practice-days"></p>
+      </div>
+      <div class="background-setting">
+        <label><input id="hide-background" type="checkbox" disabled>隐藏后台</label>
+        <p class="status" id="background-status" role="status"></p>
+      </div>
+    </header>
+
+    <noscript>请启用浏览器的 JavaScript 以使用录音功能。</noscript>
+    <div class="grid">
+      <section class="panel" aria-label="朗读和录音">
+        <fieldset class="practice-modes" id="practice-modes">
+          <legend>练习模式</legend>
+          <input type="radio" id="read-mode" name="practice-mode" value="read" checked>
+          <label for="read-mode">朗读模式</label>
+          <input type="radio" id="free-mode" name="practice-mode" value="free">
+          <label for="free-mode">自由模式</label>
+        </fieldset>
+        <div id="read-practice">
+          <label for="source-text">朗读原文</label>
+          <textarea id="source-text" lang="en" maxlength="500" spellcheck="false">I thought those blue shoes were really comfortable.</textarea>
+        </div>
+        <div id="free-practice" hidden>
+          <label for="topic-text">口语题目（选填）</label>
+          <textarea id="topic-text" maxlength="500" spellcheck="false"></textarea>
+        </div>
+        <div class="recording-layout">
+          <div>
+            <div class="record-controls">
+              <button class="primary" id="record-button" type="button" disabled>开始录音</button>
+              <button id="stop-button" type="button" disabled>停止录音</button>
+            </div>
+            <p class="status" id="record-status" role="status">请双击同一文件夹里的「开始练习.cmd」，使用它打开的页面录音。</p>
+            <audio id="audio-preview" controls preload="metadata" aria-label="回听本次录音"></audio>
+            <a class="recording-download" id="recording-download" download="recording.wav" hidden>下载本次录音</a>
+            <div class="assess-controls">
+              <button class="primary" id="assess-button" type="button" disabled>生成评估</button>
+              <label class="save-audio"><input id="save-wav" type="checkbox" checked>在 ZIP 中一起保存 WAV</label>
+            </div>
+            <p class="hint model-note">首次评估可能需要联网下载模型，请耐心等待。</p>
+          </div>
+          <img class="model-avatar" id="model-avatar" alt="" hidden>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="result-heading">
+        <h2 id="result-heading">评估结果</h2>
+        <p class="status" id="assess-status" role="status">录音后可以生成评估。</p>
+        <pre class="result" id="result" aria-label="发音评估报告" tabindex="0" hidden></pre>
+        <section class="practice-history" aria-labelledby="practice-heading">
+          <div class="practice-heading">
+            <h2 id="practice-heading">已保存记录<span class="practice-count" id="practice-count"></span></h2>
+            <div class="practice-actions">
+              <button id="refresh-practices" type="button">刷新</button>
+              <button id="open-practice-directory" type="button">打开文件目录</button>
+            </div>
+          </div>
+          <p class="status" id="practice-status" role="status">正在读取已保存记录……</p>
+          <ul class="practice-list" id="practice-list" aria-label="已保存的评估 ZIP" hidden></ul>
+          <template id="practice-template">
+            <li class="practice-item">
+              <div>
+                <p class="practice-name"></p>
+                <p class="practice-type"></p>
+              </div>
+              <div class="practice-actions">
+                <button type="button" data-action="view">查看</button>
+                <button type="button" data-action="open">打开</button>
+                <button type="button" data-action="delete">删除</button>
+              </div>
+            </li>
+          </template>
+          <section class="practice-detail" id="practice-detail" aria-labelledby="practice-detail-name" hidden>
+            <div class="practice-heading">
+              <strong class="practice-name" id="practice-detail-name"></strong>
+              <button id="close-practice" type="button" aria-label="关闭已保存记录">关闭</button>
+            </div>
+            <p class="status" id="practice-detail-status" role="status"></p>
+            <pre class="result" id="practice-report" aria-label="已保存的发音评估报告" tabindex="0" hidden></pre>
+          </section>
+        </section>
+      </section>
+
+      <section class="panel ai-panel" aria-labelledby="ai-heading">
+        <h2 id="ai-heading">AI评价</h2>
+        <div class="ai-controls">
+          <label class="ai-control">选择想要使用的模型
+            <select id="ai-model" disabled></select>
+          </label>
+          <label class="ai-control">推理强度
+            <select id="ai-effort" disabled></select>
+          </label>
+          <button class="primary" id="generate-ai" type="button" disabled>生成AI评价</button>
+        </div>
+        <p class="hint" id="ai-providers" hidden></p>
+        <p class="hint" id="ai-disclosure" hidden></p>
+        <p class="status" id="ai-status" role="status">正在读取 AI 配置……</p>
+        <p class="ai-response" id="ai-feedback" hidden></p>
+        <section class="ai-task" id="ai-task" aria-labelledby="ai-task-heading" hidden>
+          <h3 id="ai-task-heading">下一步练习</h3>
+          <p class="ai-task-content" id="ai-task-content" lang="en"></p>
+        </section>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

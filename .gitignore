@@ -1,0 +1,14 @@
+/ai_settings.json
+/ai_settings.lock
+/.ai-settings-*.tmp
+/practice_days.json
+/.practice-days-*
+/config.json
+/.config-*.tmp
+/口语练习记录/
+/.pronounce-venv*/
+/.pronounce-setup.lock
+/.pronounce-run.lock
+/.pronounce-run-port
+/英语口语练习工具.zip
+__pycache__/
