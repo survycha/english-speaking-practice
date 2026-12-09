@@ -1,7 +1,8 @@
 import json
 import tempfile
 import unittest
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -66,13 +67,13 @@ class AISettingsTests(unittest.TestCase):
         self.assertNotIn("future-fake", json.dumps(status))
         ai.select_provider("deepseek")
         saved = json.loads(self.path.read_text(encoding="utf-8"))
-        self.assertEqual(saved, dict(settings, provider="deepseek"))
+        self.assertEqual(saved, dict(settings, provider="deepseek", history_enabled=True))
 
     def test_unpaired_surrogate_is_rejected_as_a_provider_error(self):
         self.write_settings({"provider": "deepseek", "keyrings": {"deepseek": [FAKE_KEY]}})
         with patch.object(ai, "_completion", return_value=dict(FEEDBACK, feedback="坏字符\ud800")):
             with self.assertRaises(ai.AIError) as error:
-                ai.generate_feedback("本次口语报告", {})
+                ai.generate_feedback({"score": 61}, {})
         self.assertEqual(error.exception.status, 502)
 
     def test_normal_unicode_and_selected_key_are_preserved(self):
@@ -83,14 +84,99 @@ class AISettingsTests(unittest.TestCase):
         })
         output = dict(FEEDBACK, feedback="继续练习 🎧")
         with patch.object(ai, "_completion", return_value=output) as completion:
-            feedback = ai.generate_feedback("报告 " + FAKE_KEY, {"score": 61})
+            feedback = ai.generate_feedback({"transcribe": "测试 " + FAKE_KEY, "score": 61}, {})
         self.assertEqual(feedback["feedback"], output["feedback"])
         self.assertEqual(completion.call_args.args[3], FAKE_KEY)
-        self.assertNotIn(FAKE_KEY, completion.call_args.args[4]["report"])
+        self.assertNotIn(FAKE_KEY, completion.call_args.args[4]["current"]["result"]["transcribe"])
+
+    def test_history_defaults_on_and_cli_can_disable_the_actual_request(self):
+        self.assertTrue(ai.history_enabled())
+        self.assertTrue(ai.settings_status()["history_enabled"])
+        self.write_settings({"provider": "deepseek", "keyrings": {"deepseek": [FAKE_KEY]}})
+        history = {"days": [{"date": "2026-12-07", "same_material": True}], "phones": [{"expected": "t"}]}
+        self.assertTrue(ai.history_enabled())
+        with patch("builtins.input", side_effect=["4", "0"]), redirect_stdout(StringIO()) as output:
+            self.assertEqual(ai.configure(), 0)
+        self.assertIn("已关闭", output.getvalue())
+        self.assertFalse(ai.history_enabled())
+        self.assertFalse(ai.settings_status()["history_enabled"])
+        with patch.object(ai, "_completion", return_value=FEEDBACK) as completion:
+            ai.generate_feedback({"score": 61}, {}, history=history)
+        self.assertNotIn("history", completion.call_args.args[4])
+        with patch("builtins.input", side_effect=["4", "0"]), redirect_stdout(StringIO()):
+            self.assertEqual(ai.configure(), 0)
+        with patch.object(ai, "_completion", return_value=FEEDBACK) as completion:
+            ai.generate_feedback({"score": 61}, {}, history=history)
+        self.assertEqual(completion.call_args.args[4]["history"], history)
+        self.write_settings({"history_enabled": "false"})
+        self.assertFalse(ai.history_enabled())
+
+
+class EvidenceTests(unittest.TestCase):
+    def test_complete_current_result_and_allowlisted_metadata(self):
+        result = {
+            "scores": {"future-score": 53.3},
+            "differences": {"errors": [{"word": "vote", "phones": [{"expected": "v", "heard": "w"}]}]},
+            "segments": [{"score": 57, "transcribe": "A longer answer."}],
+            "reliable": False,
+            "unfamiliar": [True, None, {"keep": 0}],
+        }
+        metadata = {"mode": "free", "prompt": "Why?", "reference": None, "schema_version": 1,
+                    "engine": {"name": "OpenPronounce", "version": "1.1.0", "extra": "private"},
+                    "recording_path": "private.wav", "timestamp": "2026-12-08"}
+        envelope = ai._evidence(result, metadata, None, ())
+        self.assertEqual(envelope, {
+            "evidence_schema_version": 1,
+            "current": {
+                "metadata": {"mode": "free", "prompt": "Why?", "reference": None, "schema_version": 1,
+                             "engine": {"name": "OpenPronounce", "version": "1.1.0"}},
+                "result": result,
+            },
+        })
+
+    def test_nested_keys_and_strings_are_redacted_without_losing_entries(self):
+        marker = ai.REDACTED_CREDENTIAL
+        result = {"segments": [{f"first:{FAKE_KEY}": "value",
+                                f"first:{marker}": "keep this key",
+                                "word": "do not send " + FAKE_KEY}]}
+        envelope = ai._evidence(result, {"reference": FAKE_KEY}, None, (FAKE_KEY,))
+        segment = envelope["current"]["result"]["segments"][0]
+        self.assertNotIn(FAKE_KEY, ai._evidence_json(envelope))
+        self.assertEqual(segment[f"first:{marker}"], "keep this key")
+        self.assertCountEqual(segment.values(), ["value", "keep this key", "do not send " + marker])
+        self.assertIn(f"first:{FAKE_KEY}", result["segments"][0])
+
+    def test_history_drops_lowest_priority_rows_without_trimming_current(self):
+        result = {"words": [{"word": "通篇", "confidence": 0.5}] * 3}
+        metadata = {"mode": "read"}
+        chosen = {"days": [{"date": "2026-12-08", "same_material": True}],
+                  "phones": [{"expected": "r", "heard": "w", "flagged": 2}]}
+        larger = {"days": [*chosen["days"], {"date": "2026-12-01", "same_material": False}],
+                  "phones": [*chosen["phones"], {"expected": "l", "heard": "n", "flagged": 1}]}
+        expected = ai._evidence(result, metadata, chosen, ())
+        with patch.object(ai, "MAX_EVIDENCE_BYTES", len(ai._evidence_json(expected).encode("utf-8"))):
+            bounded = ai._evidence(result, metadata, larger, ())
+        self.assertEqual(bounded, expected)
+        self.assertEqual(bounded["current"]["result"], result)
+        self.assertEqual(len(larger["days"]), 2)
+        self.assertEqual(len(larger["phones"]), 2)
+
+    def test_current_result_over_budget_fails_even_without_history(self):
+        with patch.object(ai, "MAX_EVIDENCE_BYTES", 128):
+            with self.assertRaises(ai.AIError) as error:
+                ai._evidence({"transcribe": "读" * 128}, {}, None, ())
+        self.assertEqual(error.exception.status, 413)
+
+    def test_nonfinite_structured_result_gets_actionable_error(self):
+        with self.assertRaises(ai.AIError) as error:
+            ai._evidence({"score": float("nan")}, {}, None, ())
+        self.assertEqual(error.exception.status, 422)
 
 
 class ProviderResponseTests(unittest.TestCase):
     def test_registered_providers_keep_their_request_and_response_contracts(self):
+        evidence = ai._evidence({"words": [{"word": "test", "start": 0.1}], "reliable": True},
+                                {"mode": "free", "prompt": "What did you read?"}, None, ())
         text = json.dumps(FEEDBACK)
         responses = {
             "chat": {"choices": [{"message": {"content": text}}]},
@@ -104,13 +190,19 @@ class ProviderResponseTests(unittest.TestCase):
             with self.subTest(provider=provider), patch.object(ai, "build_opener") as build:
                 open_response = build.return_value.open
                 open_response.return_value = BytesIO(json.dumps(responses[spec.protocol]).encode("utf-8"))
-                self.assertEqual(ai._completion(provider, spec.default_model, spec.default_effort, FAKE_KEY, {}), FEEDBACK)
+                self.assertEqual(ai._completion(provider, spec.default_model, spec.default_effort, FAKE_KEY, evidence),
+                                 FEEDBACK)
                 request = open_response.call_args.args[0]
                 self.assertIn(FAKE_KEY, json.dumps(dict(request.header_items())))
+                payload = json.loads(request.data)
                 if spec.protocol == "gemini":
                     self.assertTrue(request.full_url.endswith(f"/{spec.default_model}:generateContent"))
+                    item = payload["contents"][0]["parts"][0]["text"]
                 else:
-                    self.assertEqual(json.loads(request.data)["model"], spec.default_model)
+                    self.assertEqual(payload["model"], spec.default_model)
+                    messages = payload["input"] if spec.protocol == "responses" else payload["messages"]
+                    item = messages[-1]["content"]
+                self.assertEqual(json.loads(item), evidence)
 
     def test_deep_provider_json_is_reported_without_dropping_the_request(self):
         with patch.object(ai, "build_opener") as build:

@@ -50,7 +50,8 @@ class RecordHttpTests(unittest.TestCase):
             wav.setparams((1, 2, 16_000, 0, "NONE", "not compressed"))
             wav.writeframes(bytes(32_000))
         query = urlencode({"mode": "free", "topic": "What makes you happy?", "save_wav": "1"})
-        with patch.object(app, "assess_audio", return_value={"reliable": True, "score": 83}) as engine:
+        current = {"reliable": True, "score": 83, "words": [{"word": "practice", "confidence": 0.95}]}
+        with patch.object(app, "assess_audio", return_value=current) as engine:
             status, _, body = self.request("POST", f"/api/v2/assess?{query}", audio.getvalue(),
                                            content_type="audio/wav")
         self.assertEqual(status, 200)
@@ -61,10 +62,19 @@ class RecordHttpTests(unittest.TestCase):
 
         provider_feedback = {"provider": "deepseek", "model": "deepseek-flash", "model_label": "DeepSeek Flash",
                              "feedback": "模拟评价", "next_task": {"type": "question", "text": "What next?"}}
-        with patch.object(app, "generate_feedback", return_value=provider_feedback):
+        report = self.records.path(practice_id) / "report.md"
+        report.write_text("DISPLAY_ONLY_DO_NOT_SEND", encoding="utf-8")
+        history = {"days": [{"date": "2026-12-08", "scores": {"total": 74}}], "phones": []}
+        with patch.object(app, "generate_feedback", return_value=provider_feedback) as coach, \
+                patch.object(app, "history_enabled", return_value=True), \
+                patch.object(app, "history_context", return_value=history):
             status, _, body = self.request("POST", "/api/ai/evaluate", {"id": practice_id})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["feedback_file"], "feedback/deepseek.json")
+        self.assertEqual(coach.call_args.args[0], current)
+        self.assertEqual(coach.call_args.args[1]["prompt"], "What makes you happy?")
+        self.assertEqual(coach.call_args.kwargs["history"], history)
+        self.assertNotIn("DISPLAY_ONLY_DO_NOT_SEND", repr(coach.call_args))
 
         status, headers, body = self.request("GET", f"/practice/{practice_id}/archive.zip")
         self.assertEqual(status, 200)
@@ -77,6 +87,41 @@ class RecordHttpTests(unittest.TestCase):
             self.assertEqual(download.read("recording.wav"), audio.getvalue())
         self.assertEqual(list(self.records.root.glob("*.zip")), [])
         self.assertEqual(self.request("DELETE", f"/practice/{practice_id}/archive.zip", local=False)[0], 403)
+        status, headers, page = self.request("GET", "/api/history/progress")
+        self.assertEqual(status, 200)
+        self.assertIn("text/html", headers["Content-Type"])
+        self.assertEqual(page, (self.records.root / "练习进步.html").read_bytes())
+        self.assertTrue((self.records.root / "音素统计.json").is_file())
+        self.assertNotIn(b"What makes you happy?", page)
+
+    def test_history_disabled_does_not_scan_and_display_file_is_optional(self):
+        practice_id = self.records.save(b"", "Display report", {"score": 83}, False, source_text="Original")
+        (self.records.path(practice_id) / "report.md").unlink()
+        feedback = {"provider": "deepseek", "model": "deepseek-flash", "model_label": "DeepSeek Flash",
+                    "feedback": "模拟评价", "next_task": {"type": "question", "text": "What next?"}}
+        with patch.object(app, "history_enabled", return_value=False), \
+                patch.object(app, "history_context") as history, \
+                patch.object(app, "generate_feedback", return_value=feedback) as coach:
+            status, _, data = self.request("POST", "/api/ai/evaluate", {"id": practice_id})
+        self.assertEqual(status, 200)
+        self.assertIn("feedback_file", json.loads(data))
+        self.assertIsNone(coach.call_args.kwargs["history"])
+        history.assert_not_called()
+        self.assertEqual(self.request("GET", f"/practice/{practice_id}/report.md")[0], 404)
+        self.assertEqual(self.request("GET", f"/practice/{practice_id}/archive.zip")[0], 200)
+
+    def test_deleting_record_refreshes_local_progress(self):
+        practice_id = self.records.save(b"", "Display", {"reliable": True, "score": 83},
+                                        False, source_text="Read this.")
+        status, _, before = self.request("GET", "/api/history/progress")
+        self.assertEqual(status, 200)
+        self.assertIn(b"value='83.0'", before)
+        removed = self.records.root / ".recycled-test"
+        with patch("pronounce_recycle.recycle_record", side_effect=lambda folder: folder.rename(removed)):
+            self.assertEqual(self.request("DELETE", f"/practice/{practice_id}/archive.zip")[0], 200)
+        after = (self.records.root / "练习进步.html").read_bytes()
+        self.assertNotIn(b"value='83.0'", after)
+        self.assertTrue(removed.is_dir())
 
     def test_zip_only_id_is_not_read_or_deleted(self):
         self.records.root.mkdir()

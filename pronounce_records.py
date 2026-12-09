@@ -14,7 +14,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 
 PRACTICE_ID = r"[0-9]{8}-[0-9]{6}-(?:[0-9]{6}|[0-9a-f]{8})"
-RECORD_FILES = ("metadata.json", "result.json", "report.md", "recording.wav")
+EVIDENCE_FILES = ("metadata.json", "result.json")
+RECORD_FILES = (*EVIDENCE_FILES, "report.md", "recording.wav")
 FEEDBACK_FILE = re.compile(r"feedback/([a-z][a-z0-9-]*)\.json")
 MAX_FEEDBACK_BYTES = 2_097_152
 SCHEMA_VERSION = 1
@@ -80,6 +81,11 @@ class RecordStore:
         self.root = Path(root)
         self._providers = frozenset(providers)
 
+    def ensure_root(self):
+        self.root.mkdir(exist_ok=True)
+        _require(self.root, stat.S_ISDIR)
+        return self.root
+
     def save(self, wav_bytes, summary, result, save_wav, *, source_text="", topic=""):
         report = "# OpenPronounce 英语口语评估\n\n" + "\n".join(f"    {line}" for line in summary.splitlines())
         result_json = _json_text(result)
@@ -88,8 +94,7 @@ class RecordStore:
         except PackageNotFoundError:
             engine_version = None
 
-        self.root.mkdir(exist_ok=True)
-        _require(self.root, stat.S_ISDIR)
+        self.ensure_root()
         with TemporaryDirectory(prefix=".saving-", dir=self.root) as temp:
             staging = Path(temp)
             (staging / "report.md").write_text(report + "\n", encoding="utf-8", newline="\n")
@@ -127,7 +132,8 @@ class RecordStore:
         _require(self.root, stat.S_ISDIR)
         folder = self.root / practice_id
         _require(folder, stat.S_ISDIR)
-        _require(folder / "report.md", stat.S_ISREG)
+        for name in EVIDENCE_FILES:
+            _require(folder / name, stat.S_ISREG)
         return folder
 
     def _folders(self):
@@ -135,7 +141,7 @@ class RecordStore:
             return
         for folder in sorted(self.root.iterdir(), reverse=True):
             if (re.fullmatch(PRACTICE_ID, folder.name) and _regular(folder, stat.S_ISDIR)
-                    and _regular(folder / "report.md", stat.S_ISREG)):
+                    and all(_regular(folder / name, stat.S_ISREG) for name in EVIDENCE_FILES)):
                 yield folder
 
     def ids(self):
@@ -178,7 +184,7 @@ class RecordStore:
                     with self._open_member(path, name) as source, archive.open(name, "w") as target:
                         copyfileobj(source, target)
                 except FileNotFoundError:
-                    if name == "report.md":
+                    if name in EVIDENCE_FILES:
                         raise
 
             directory = path / "feedback"
@@ -201,23 +207,24 @@ class RecordStore:
     def _revision(self, path):
         entry = _require(path, stat.S_ISDIR)
         return (entry.st_dev, entry.st_ino,
-                _identity(_require(path / "report.md", stat.S_ISREG)),
-                _identity(_regular(path / "result.json", stat.S_ISREG)))
+                *(_identity(_require(path / name, stat.S_ISREG)) for name in EVIDENCE_FILES))
 
     def read_evidence(self, practice_id):
         path = self.path(practice_id)
         revision = self._revision(path)
-        with self._open_member(path, "report.md") as stream:
-            report = _read_limited(stream, 65_536, "评估报告太大。请重新录制较短的内容。").decode("utf-8")
-        raw = {}
-        if _entry(path / "result.json") is not None:
-            with self._open_member(path, "result.json") as stream:
-                raw = json.loads(_read_limited(stream, 2_097_152, "评估数据太大。请重新录制较短的内容。"))
-            if not isinstance(raw, dict):
-                raise ValueError("评估数据格式无效。")
+        with self._open_member(path, "metadata.json") as stream:
+            metadata = json.loads(_read_limited(stream, 16_384, "练习元数据太大。"))
+        with self._open_member(path, "result.json") as stream:
+            result = json.loads(_read_limited(stream, 2_097_152, "评估数据太大。请重新录制较短的内容。"))
+        if not isinstance(metadata, dict) or metadata.get("id") != practice_id or not isinstance(result, dict):
+            raise ValueError("练习元数据或评估结果格式无效。")
         if self._revision(path) != revision:
             raise ValueError("练习内容在读取期间发生变化。")
-        return report, raw, revision
+        return metadata, result, revision
+
+    def read_summary_record(self, practice_id):
+        metadata, result, _ = self.read_evidence(practice_id)
+        return metadata, result
 
     def save_feedback(self, practice_id, revision, feedback):
         path = self.path(practice_id)

@@ -69,7 +69,7 @@ class RecordStoreTest(unittest.TestCase):
         self.assertEqual(models["flash"]["feedback"], "Replacement")
         self.assertEqual(models["pro"]["feedback"], "Use a shorter pause.")
 
-        (self.root / practice / "report.md").write_text("Changed report", encoding="utf-8")
+        (self.root / practice / "result.json").write_text('{"score":88}', encoding="utf-8")
         with self.assertRaises(ValueError):
             self.store.save_feedback(practice, revision, feedback())
 

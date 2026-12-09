@@ -51,6 +51,12 @@
     .practice-modes input:checked + label { background: var(--accent); color: #fff; }
     .practice-modes input:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
     .practice-modes input:disabled + label { cursor: default; }
+    .read-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
+    .read-listen { display: flex; align-items: center; gap: 6px; }
+    .read-listen .practice-modes { margin: 0; flex-wrap: nowrap; }
+    .read-listen .practice-modes label { padding: 4px 8px; }
+    .read-listen .listen-button { min-height: 34px; width: 36px; padding: 0; line-height: 1; }
+    .listen-status { min-height: 1.4em; margin-top: 4px; font-size: .82rem; }
     textarea {
       display: block;
       width: 100%;
@@ -112,7 +118,9 @@
     .practice-name { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; font-weight: 600; }
     .practice-type { color: var(--muted); font-size: .8rem; }
     .practice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .practice-history button { min-height: 40px; padding: 6px 10px; font-size: .9rem; }
+    .practice-history button, .progress-link { min-height: 40px; padding: 6px 10px; font-size: .9rem; }
+    .progress-link { display: inline-flex; align-items: center; color: var(--accent); font-weight: 600; }
+    .progress-link:hover { text-decoration-thickness: 2px; }
     .practice-actions [data-action="delete"]:not(:disabled) { color: #8e382c; }
     .practice-detail { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
     .practice-detail .result { max-height: 23rem; }
@@ -170,8 +178,23 @@
           <label for="free-mode">自由模式</label>
         </fieldset>
         <div id="read-practice">
-          <label for="source-text">朗读原文</label>
+          <div class="read-heading">
+            <label for="source-text">朗读原文</label>
+            <div class="read-listen">
+              <fieldset class="practice-modes" id="listen-accent" disabled>
+                <legend>示范口音</legend>
+                <input type="radio" id="listen-british" name="listen-accent" value="en-GB" checked>
+                <label for="listen-british">英音</label>
+                <input type="radio" id="listen-american" name="listen-accent" value="en-US">
+                <label for="listen-american">美音</label>
+              </fieldset>
+              <button class="listen-button" id="listen-button" type="button" aria-label="播放朗读示范" title="播放朗读示范" aria-describedby="listen-status" disabled>
+                <span id="listen-icon" aria-hidden="true">▶︎</span>
+              </button>
+            </div>
+          </div>
           <textarea id="source-text" lang="en" maxlength="500" spellcheck="false">I thought those blue shoes were really comfortable.</textarea>
+          <p class="hint listen-status" id="listen-status" role="status"></p>
         </div>
         <div id="free-practice" hidden>
           <label for="topic-text">口语题目（选填）</label>
@@ -204,6 +227,7 @@
           <div class="practice-heading">
             <h2 id="practice-heading">已保存记录<span class="practice-count" id="practice-count"></span></h2>
             <div class="practice-actions">
+              <a class="progress-link" href="/api/history/progress" target="_blank" rel="noopener">练习进步</a>
               <button id="refresh-practices" type="button">刷新</button>
               <button id="open-practice-directory" type="button">打开文件目录</button>
             </div>

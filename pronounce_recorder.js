@@ -13,6 +13,11 @@ const readMode = document.getElementById("read-mode");
 const freeMode = document.getElementById("free-mode");
 const readPractice = document.getElementById("read-practice");
 const freePractice = document.getElementById("free-practice");
+const listenAccent = document.getElementById("listen-accent");
+const listenAmerican = document.getElementById("listen-american");
+const listenButton = document.getElementById("listen-button");
+const listenIcon = document.getElementById("listen-icon");
+const listenStatus = document.getElementById("listen-status");
 const recordButton = document.getElementById("record-button");
 const stopButton = document.getElementById("stop-button");
 const assessButton = document.getElementById("assess-button");
@@ -46,8 +51,13 @@ const aiFeedback = document.getElementById("ai-feedback");
 const aiTask = document.getElementById("ai-task");
 const aiTaskHeading = document.getElementById("ai-task-heading");
 const aiTaskContent = document.getElementById("ai-task-content");
+const speechEngine = window.speechSynthesis;
+const hasSpeech = !!speechEngine && typeof window.SpeechSynthesisUtterance === "function";
+const localVoices = new Map();
 
 let state = "ready";
+let readUtterance;
+let speechError = "";
 let permissionRequest;
 let capture;
 let wav;
@@ -124,7 +134,10 @@ function providerForModel(model) {
 function showProvider(provider, preferredEffort = provider?.effort) {
   setOptions(aiEffort, provider?.efforts ?? [], preferredEffort);
   aiDisclosure.hidden = !provider;
-  aiDisclosure.textContent = provider ? `点击生成时，本次评估会发送给 ${provider.label}。` : "";
+  if (provider) {
+    const history = aiSettings.history_enabled === false ? "" : "，按需附上近期评分与音素统计";
+    aiDisclosure.textContent = `生成评价时，${provider.label} 会收到本次完整评估数据和练习元数据${history}。录音和往期的原文、转写留在本机。`;
+  }
   const icon = provider?.avatar;
   if (typeof icon === "string" && /^\/(?!\/)[A-Za-z0-9/_\-.]+$/.test(icon)) {
     if (modelAvatar.getAttribute("src") !== icon) {
@@ -143,12 +156,86 @@ function showExercise(type, text) {
   aiTask.hidden = false;
 }
 
+function readAccent() {
+  return listenAmerican.checked ? "en-US" : "en-GB";
+}
+
+function updateSpeechControls() {
+  const american = listenAmerican.checked;
+  const enabled = hasSpeech && state === "ready" && !freeMode.checked;
+  const voice = localVoices.get(readAccent().toLowerCase());
+  const playing = Boolean(readUtterance);
+  const label = playing ? "停止朗读示范" : "播放朗读示范";
+  listenAccent.disabled = !enabled;
+  listenButton.disabled = !enabled || (!playing && (!voice || !sourceText.value.trim()));
+  listenButton.setAttribute("aria-label", label);
+  listenButton.title = label;
+  listenIcon.textContent = playing ? "■" : "▶︎";
+  if (!hasSpeech) listenStatus.textContent = "此浏览器不支持示范朗读。";
+  else if (!voice && !playing) listenStatus.textContent = `缺少本地${american ? "美音" : "英音"}，可在 Windows 语音设置中添加。`;
+  else listenStatus.textContent = speechError;
+}
+
+function refreshSpeechVoices() {
+  if (!hasSpeech) return;
+  localVoices.clear();
+  for (const voice of speechEngine.getVoices()) {
+    const locale = voice.lang.toLowerCase();
+    if (voice.localService === true && (locale === "en-gb" || locale === "en-us") &&
+        (!localVoices.has(locale) || voice.default)) {
+      localVoices.set(locale, voice);
+    }
+  }
+  updateSpeechControls();
+}
+
+function stopReadSpeech() {
+  if (!readUtterance) return;
+  readUtterance = undefined;
+  speechEngine.cancel();
+}
+
+function toggleReadSpeech() {
+  if (readUtterance) {
+    stopReadSpeech();
+    updateSpeechControls();
+    return;
+  }
+  refreshSpeechVoices();
+  if (listenButton.disabled) return;
+  const accent = readAccent();
+  const utterance = new window.SpeechSynthesisUtterance(sourceText.value.trim());
+  utterance.lang = accent;
+  utterance.voice = localVoices.get(accent.toLowerCase());
+  function finish(error = "") {
+    if (readUtterance !== utterance) return;
+    readUtterance = undefined;
+    speechError = error;
+    updateSpeechControls();
+  }
+  const failed = "朗读失败，请检查本地语音。";
+  utterance.addEventListener("end", () => finish());
+  utterance.addEventListener("error", ({ error }) => finish(
+    error === "canceled" || error === "interrupted" ? "" : failed,
+  ));
+  speechError = "";
+  readUtterance = utterance;
+  updateSpeechControls();
+  try {
+    speechEngine.speak(utterance);
+  } catch {
+    finish(failed);
+  }
+}
+
 function setPracticeMode(mode) {
+  stopReadSpeech();
   const free = mode === "free";
   freeMode.checked = free;
   readMode.checked = !free;
   freePractice.hidden = !free;
   readPractice.hidden = free;
+  updateSpeechControls();
 }
 
 function applyAISettings(data) {
@@ -346,6 +433,7 @@ async function generateAIFeedback() {
 
 function setState(nextState) {
   state = nextState;
+  if (state !== "ready") stopReadSpeech();
   recordButton.disabled = state !== "ready";
   stopButton.disabled = state !== "recording" && state !== "permission";
   stopButton.textContent = state === "permission" ? "取消录音" : "停止录音";
@@ -355,6 +443,7 @@ function setState(nextState) {
   topicText.disabled = state === "assessing";
   saveWav.disabled = state === "assessing";
   recordButton.textContent = awaitingNextTake ? "开始下一次录音" : wav ? "重新录音" : "开始录音";
+  updateSpeechControls();
   updateAIControls();
 }
 
@@ -770,6 +859,13 @@ async function assessRecording() {
 }
 
 recordButton.addEventListener("click", startRecording);
+listenButton.addEventListener("click", toggleReadSpeech);
+listenAccent.addEventListener("change", () => {
+  stopReadSpeech();
+  speechError = "";
+  updateSpeechControls();
+});
+if (hasSpeech) speechEngine.addEventListener("voiceschanged", refreshSpeechVoices);
 stopButton.addEventListener("click", () => {
   if (state === "permission") cancelPermissionRequest();
   else stopRecording();
@@ -793,11 +889,17 @@ practiceModes.addEventListener("change", ({ target }) => {
   setPracticeMode(target.value);
   invalidateReport();
 });
-sourceText.addEventListener("input", invalidateReport);
+sourceText.addEventListener("input", () => {
+  stopReadSpeech();
+  speechError = "";
+  updateSpeechControls();
+  invalidateReport();
+});
 topicText.addEventListener("input", invalidateReport);
 window.addEventListener("focus", () => {
   void refreshAISettings();
   void refreshPracticeStats();
+  refreshSpeechVoices();
 });
 window.addEventListener("pageshow", (event) => {
   connectSessionEvents();
@@ -805,6 +907,8 @@ window.addEventListener("pageshow", (event) => {
   if (event.persisted) void refreshPracticeStats();
 });
 window.addEventListener("pagehide", () => {
+  stopReadSpeech();
+  updateSpeechControls();
   backgroundChannel?.close();
   backgroundChannel = undefined;
   sessionEvents?.close();
@@ -820,6 +924,7 @@ window.addEventListener("pagehide", () => {
 
 setPracticeMode(freeMode.checked ? "free" : "read");
 setState("ready");
+refreshSpeechVoices();
 recordStatus.textContent = "可以开始录音。";
 void refreshPractices();
 void refreshPracticeStats();

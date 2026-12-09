@@ -21,8 +21,9 @@ from urllib.parse import parse_qs, urlsplit
 import webbrowser
 from zlib import error as CompressionError
 
-from pronounce_ai import AIError, PROVIDERS, generate_feedback, select_provider, settings_status
+from pronounce_ai import AIError, PROVIDERS, generate_feedback, history_enabled, select_provider, settings_status
 from pronounce_console import can_control_console, set_console_hidden
+from pronounce_history import history_context, refresh_progress
 from pronounce_lock import open_hidden_lock
 from pronounce_records import PRACTICE_ID, RecordStore
 from pronounce_scoring import MAX_BYTES, assess_audio, make_summary, read_pcm
@@ -139,6 +140,15 @@ def enrich_ai_settings(settings):
     return settings
 
 
+def rebuild_progress():
+    """Regenerate local summaries while the caller holds RECORDS_LOCK."""
+    try:
+        return refresh_progress(RECORDS)
+    except (OSError, ValueError, RuntimeError):
+        traceback.print_exc()
+        return None
+
+
 class RecorderHandler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
@@ -204,6 +214,13 @@ class RecorderHandler(BaseHTTPRequestHandler):
                 self.json_response(error.status, error=str(error))
             else:
                 self.json_response(200, **settings)
+        elif path == "/api/history/progress":
+            with RECORDS_LOCK:
+                page = rebuild_progress()
+            if page is None:
+                self.json_response(503, error="暂时无法生成练习进步，请检查记录目录。")
+            else:
+                self.respond(200, "text/html; charset=utf-8", page)
         elif path in ("/api/config", "/api/practice-stats"):
             try:
                 with CONFIG_LOCK:
@@ -277,6 +294,7 @@ class RecorderHandler(BaseHTTPRequestHandler):
                 record = RECORDS.path(practice_id)
                 remember_practice_day(practice_id)
                 recycle_record(record)
+                rebuild_progress()
         except FileNotFoundError:
             self.json_response(404, error="这份练习记录已不存在，请刷新列表。")
         except ImportError:
@@ -314,8 +332,7 @@ class RecorderHandler(BaseHTTPRequestHandler):
             return
         if request.path == "/api/history/open-directory":
             try:
-                RECORDINGS_DIR.mkdir(exist_ok=True)
-                os.startfile(RECORDINGS_DIR)
+                os.startfile(RECORDS.ensure_root())
             except OSError:
                 self.json_response(503, error="Windows 无法打开「口语练习记录」文件夹，请检查访问权限。")
             else:
@@ -451,15 +468,22 @@ class RecorderHandler(BaseHTTPRequestHandler):
                 return
             try:
                 with RECORDS_LOCK:
-                    report, result, revision = RECORDS.read_evidence(practice_id)
+                    metadata, result, revision = RECORDS.read_evidence(practice_id)
             except FileNotFoundError:
                 self.json_response(404, error="这次评估的练习记录已不存在。请重新生成评估。")
                 return
             except (OSError, ValueError, RuntimeError):
-                self.json_response(422, error="无法读取本次评估的报告或原始结果。")
+                self.json_response(422, error="无法读取本次评估的结构化记录。")
                 return
             try:
-                feedback = generate_feedback(report, result, provider, effort, model)
+                history = None
+                if history_enabled():
+                    try:
+                        with RECORDS_LOCK:
+                            history = history_context(RECORDS, practice_id, metadata, result=result)
+                    except (OSError, ValueError, RuntimeError):
+                        traceback.print_exc()
+                feedback = generate_feedback(result, metadata, provider, effort, model, history=history)
             except AIError as error:
                 self.json_response(error.status, error=str(error))
                 return
@@ -492,6 +516,7 @@ class RecorderHandler(BaseHTTPRequestHandler):
         try:
             with RECORDS_LOCK:
                 practice_id = RECORDS.save(wav_bytes, summary, result, save_wav, source_text=source_text, topic=topic)
+                rebuild_progress()
         except OSError:
             traceback.print_exc()
             self.json_response(503, summary=summary,
@@ -552,6 +577,8 @@ def serve_recorder(port_file, open_browser):
         except (OSError, ValueError, RecursionError):
             traceback.print_exc()
             print("无法初始化练习设置，请检查 config.json 或旧版练习天数文件。", file=sys.stderr)
+        with RECORDS_LOCK:
+            rebuild_progress()
         url = f"http://127.0.0.1:{server.server_port}/"
         port_file.write_text(str(server.server_port), encoding="ascii")
         print(f"Python {sys.version.split()[0]}: {sys.executable}")
