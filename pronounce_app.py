@@ -26,7 +26,7 @@ from pronounce_console import can_control_console, set_console_hidden
 from pronounce_history import history_context, refresh_progress
 from pronounce_lock import open_hidden_lock
 from pronounce_records import PRACTICE_ID, RecordStore
-from pronounce_scoring import MAX_BYTES, assess_audio, make_summary, read_pcm
+from pronounce_scoring import MAX_BYTES, ModelCacheError, assess_audio, make_summary, read_pcm
 from pronounce_session import PageSessions
 
 
@@ -103,25 +103,31 @@ def initialize_config():
         return config
 
 
-def remember_practice_day(practice_id):
-    day = practice_date(practice_id)
-    if day is None:
+def remember_practice_days(practice_ids):
+    days = {practice_date(practice_id) for practice_id in practice_ids} - {None}
+    if not days:
         return
-    try:
-        with CONFIG_LOCK:
-            config = read_config()
-            if day in config["practice_days"]:
-                return
-            config["practice_days"] = sorted([*config["practice_days"], day])
+    with CONFIG_LOCK:
+        config = read_config()
+        saved_days = set(config["practice_days"])
+        if not days.issubset(saved_days):
+            config["practice_days"] = sorted(saved_days | days)
             save_config(config)
+
+
+def remember_practice_day(practice_id):
+    try:
+        remember_practice_days((practice_id,))
     except (OSError, ValueError):
         traceback.print_exc()
 
 
-def config_status(config):
-    days = set(config["practice_days"])
+def config_status():
     with RECORDS_LOCK:
         ids = RECORDS.ids()
+        with CONFIG_LOCK:
+            config = read_config()
+    days = set(config["practice_days"])
     for practice_id in ids:
         day = practice_date(practice_id)
         if day:
@@ -218,14 +224,12 @@ class RecorderHandler(BaseHTTPRequestHandler):
             with RECORDS_LOCK:
                 page = rebuild_progress()
             if page is None:
-                self.json_response(503, error="暂时无法生成练习进步，请检查记录目录。")
+                self.json_response(503, error="暂时无法生成进步程度，请检查记录目录。")
             else:
                 self.respond(200, "text/html; charset=utf-8", page)
         elif path in ("/api/config", "/api/practice-stats"):
             try:
-                with CONFIG_LOCK:
-                    config = read_config()
-                status = config_status(config)
+                status = config_status()
             except (OSError, ValueError, RecursionError):
                 self.json_response(503, error="暂时无法读取练习设置。")
             else:
@@ -306,11 +310,48 @@ class RecorderHandler(BaseHTTPRequestHandler):
         else:
             self.json_response(200, id=practice_id)
 
+    def recycle_practices(self):
+        practice_ids = []
+        deleted = 0
+        try:
+            from pronounce_recycle import recycle_record
+
+            with RECORDS_LOCK:
+                if self.server.stopping:
+                    self.json_response(503, error="录音工具正在退出。", deleted=0, failed=0)
+                    return
+                practice_ids = RECORDS.ids()
+                remember_practice_days(practice_ids)
+                for practice_id in practice_ids:
+                    try:
+                        recycle_record(RECORDS.path(practice_id))
+                    except OSError:
+                        traceback.print_exc()
+                    else:
+                        deleted += 1
+                if deleted:
+                    rebuild_progress()
+        except (ImportError, OSError, ValueError, RecursionError):
+            traceback.print_exc()
+            self.json_response(503, error="暂时无法回收已保存记录。请检查练习目录、设置文件和回收站。",
+                               deleted=deleted, failed=len(practice_ids) - deleted)
+        else:
+            failed = len(practice_ids) - deleted
+            if failed:
+                self.json_response(503, error="有练习记录未能移到回收站。请检查回收站设置或文件占用情况。",
+                                   deleted=deleted, failed=failed)
+            else:
+                self.json_response(200, deleted=deleted)
+
     def do_DELETE(self):
         if not self.is_local_action():
             self.json_response(403, error="请从本机录音页面管理已保存记录。")
             return
-        download = DOWNLOAD_PATH.fullmatch(urlsplit(self.path).path)
+        path = urlsplit(self.path).path
+        if path == "/practices":
+            self.recycle_practices()
+            return
+        download = DOWNLOAD_PATH.fullmatch(path)
         if not download or download[2] != "archive.zip":
             self.json_response(404, error="未找到这份练习记录。")
             return
@@ -432,7 +473,7 @@ class RecorderHandler(BaseHTTPRequestHandler):
                     with suppress(OSError):
                         set_console_hidden(previous)
                     raise
-            self.json_response(200, **config_status(config))
+            self.json_response(200, **config_status())
         except (OSError, ValueError, RecursionError):
             traceback.print_exc()
             self.json_response(503, error="暂时无法切换后台显示，请通过「开始练习.cmd」启动并重试。")
@@ -509,9 +550,13 @@ class RecorderHandler(BaseHTTPRequestHandler):
             name = error.name or "OpenPronounce"
             self.json_response(503, error=f"当前 Python 无法加载 {name}。请查看启动窗口，录音仍可下载。")
             return
+        except ModelCacheError:
+            traceback.print_exc()
+            self.json_response(503, error="所需语音模型的缓存不完整，暂时无法加载。请联网下载模型后再评估，录音仍可回听或下载。")
+            return
         except Exception:
             traceback.print_exc()
-            self.json_response(503, error="发音评估未完成。若首次评分且模型尚未缓存，请确认网络可用。详细错误请查看启动窗口。")
+            self.json_response(503, error="发音评估未完成。详细错误请查看启动窗口，录音仍可回听或下载。")
             return
 
         try:
@@ -603,8 +648,8 @@ def serve_recorder(port_file, open_browser):
             server.stopping = True
             if server.page_sessions is not None:
                 server.page_sessions.close()
-            # Let an in-flight local assessment or AI archive write finish.
-            with ASSESSMENT_LOCK, AI_LOCK:
+            # Let in-flight assessments, AI feedback and record changes finish.
+            with ASSESSMENT_LOCK, AI_LOCK, RECORDS_LOCK:
                 pass
             port_file.unlink(missing_ok=True)
 

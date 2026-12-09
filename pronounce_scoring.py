@@ -1,6 +1,7 @@
 """Validate PCM audio, call the scoring engine, and format practice reports."""
 
 from io import BytesIO
+from pathlib import Path
 import wave
 
 
@@ -38,6 +39,68 @@ def read_pcm(wav_bytes):
     return pcm, duration
 
 
+class ModelCacheError(OSError):
+    """A scoring model is missing and could not be downloaded."""
+
+
+def _model_cache_missing(error, source_text):
+    from huggingface_hub import try_to_load_from_cache
+    from huggingface_hub.errors import HFValidationError, LocalEntryNotFoundError
+    from openpronounce import phones, speech
+
+    cause = error
+    while cause is not None:
+        if isinstance(cause, LocalEntryNotFoundError):
+            return True
+        cause = cause.__cause__ or cause.__context__
+
+    # Transformers can omit the original cache-miss exception for processor configs and weights.
+    repositories = [phones.PHONE_MODEL_NAME] if phones.is_enabled() else []
+    if not source_text or not repositories:
+        repositories.append(speech.get_language("en").asr_model)
+    required = (
+        ("config.json",),
+        ("preprocessor_config.json", "processor_config.json"),
+        ("vocab.json", "tokenizer.json"),
+        ("model.safetensors", "pytorch_model.bin", "model.safetensors.index.json", "pytorch_model.bin.index.json"),
+    )
+    for repository in repositories:
+        if Path(repository).exists():
+            continue
+        try:
+            if any(not any(isinstance(try_to_load_from_cache(repository, filename), str) for filename in alternatives)
+                   for alternatives in required):
+                return True
+        except HFValidationError:
+            # A configured local path is not an online model ID.
+            continue
+    return False
+
+
+def _assess_with_cache(evaluate, source_text):
+    from huggingface_hub import constants
+
+    # The server serializes assessments, so the Hub flag is scoped to one scoring call.
+    originally_offline = constants.HF_HUB_OFFLINE
+    constants.HF_HUB_OFFLINE = True
+    try:
+        return evaluate()
+    except OSError as error:
+        if not _model_cache_missing(error, source_text):
+            raise
+        if originally_offline:
+            raise ModelCacheError("The required speech model is not cached.") from error
+    finally:
+        constants.HF_HUB_OFFLINE = originally_offline
+
+    try:
+        return evaluate()
+    except OSError as error:
+        if _model_cache_missing(error, source_text):
+            raise ModelCacheError("The required speech model could not be downloaded.") from error
+        raise
+
+
 def assess_audio(pcm, source_text):
     import numpy as np
     from openpronounce import assess
@@ -45,8 +108,11 @@ def assess_audio(pcm, source_text):
     waveform = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
     if source_text:
         # The trained scores and phone feedback are available with one model.
-        return assess(waveform, source_text, lang="en", acoustic=False, transcription=False, prosody=False)
-    return assess(waveform, lang="en")
+        return _assess_with_cache(
+            lambda: assess(waveform, source_text, lang="en", acoustic=False, transcription=False, prosody=False),
+            source_text,
+        )
+    return _assess_with_cache(lambda: assess(waveform, lang="en"), source_text)
 
 
 def ipa(value):

@@ -110,7 +110,8 @@
     }
     .recording-download { display: inline-block; margin-top: 8px; color: var(--accent); font-weight: 600; }
     .model-note { margin-top: 12px; }
-    .practice-history { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); }
+    .practice-bulk-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+    .practice-history { margin-top: 10px; padding-top: 18px; border-top: 1px solid var(--border); }
     .practice-heading, .practice-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
     .practice-count { margin-left: 6px; font-size: .88rem; font-weight: 500; color: var(--muted); }
     .practice-list { list-style: none; margin: 12px 0 0; padding: 0; max-height: 19rem; overflow: auto; }
@@ -118,10 +119,17 @@
     .practice-name { min-width: 0; overflow-wrap: anywhere; font-size: .9rem; font-weight: 600; }
     .practice-type { color: var(--muted); font-size: .8rem; }
     .practice-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .practice-history button, .progress-link { min-height: 40px; padding: 6px 10px; font-size: .9rem; }
+    .practice-bulk-actions button, .practice-history button, .progress-link { min-height: 40px; padding: 6px 10px; font-size: .9rem; }
     .progress-link { display: inline-flex; align-items: center; color: var(--accent); font-weight: 600; }
     .progress-link:hover { text-decoration-thickness: 2px; }
-    .practice-actions [data-action="delete"]:not(:disabled) { color: #8e382c; }
+    .practice-actions [data-action="delete"]:not(:disabled), .practice-bulk-actions button:not(:disabled) { color: #8e382c; }
+    .practice-bulk-actions button:not(:disabled):hover { background: #faeeeb; border-color: #e5c6bf; }
+    .confirm-dialog { width: min(24rem, calc(100% - 32px)); padding: 22px; color: inherit; border: 1px solid var(--border); border-radius: 16px; }
+    .confirm-dialog::backdrop { background: rgb(23 43 40 / .36); }
+    .confirm-dialog p { margin-top: 8px; color: var(--muted); }
+    .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+    .confirm-delete { color: #fff; background: #8e382c; border-color: #8e382c; }
+    .confirm-delete:not(:disabled):hover { background: #752a20; }
     .practice-detail { margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; }
     .practice-detail .result { max-height: 23rem; }
     .practice-history .status:empty { min-height: 0; margin-top: 0; }
@@ -227,11 +235,14 @@
         <h2 id="result-heading">评估结果</h2>
         <p class="status" id="assess-status" role="status">录音后可以生成评估。</p>
         <pre class="result" id="result" aria-label="发音评估报告" tabindex="0" hidden></pre>
+        <div class="practice-bulk-actions">
+          <button id="delete-all-practices" type="button" disabled>删除所有记录</button>
+        </div>
         <section class="practice-history" aria-labelledby="practice-heading">
           <div class="practice-heading">
             <h2 id="practice-heading">已保存记录<span class="practice-count" id="practice-count"></span></h2>
             <div class="practice-actions">
-              <a class="progress-link" href="/api/history/progress" target="_blank" rel="noopener">练习进步</a>
+              <a class="progress-link" href="/api/history/progress" target="_blank" rel="noopener">进步程度</a>
               <button id="refresh-practices" type="button">刷新</button>
               <button id="open-practice-directory" type="button">打开文件目录</button>
             </div>
@@ -288,5 +299,15 @@
       </section>
     </div>
   </main>
+  <dialog class="confirm-dialog" id="delete-practices-dialog" aria-labelledby="delete-practices-heading" aria-describedby="delete-practices-description">
+    <form method="dialog">
+      <h2 id="delete-practices-heading">删除所有记录？</h2>
+      <p id="delete-practices-description">所有已保存的练习记录都会移到 Windows 回收站。</p>
+      <div class="confirm-actions">
+        <button type="submit" value="cancel" autofocus>取消</button>
+        <button class="confirm-delete" type="submit" value="confirm">确定</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

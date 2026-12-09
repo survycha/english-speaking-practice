@@ -1,11 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 from http.client import HTTPConnection
 from io import BytesIO
 import json
 from pathlib import Path
 from random import Random
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from urllib.parse import urlencode
 from unittest.mock import patch
@@ -33,8 +35,8 @@ class RecordHttpTests(unittest.TestCase):
         self.addCleanup(worker.join)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, data=None, *, content_type="application/json", local=True):
-        headers = {"Content-Type": content_type}
+    def request(self, method, path, data=None, *, content_type="application/json", local=True, headers=None):
+        headers = {"Content-Type": content_type, **(headers or {})}
         if local:
             headers["X-Pronounce-Request"] = "1"
         if isinstance(data, dict):
@@ -43,6 +45,12 @@ class RecordHttpTests(unittest.TestCase):
             connection.request(method, path, body=data, headers=headers)
             response = connection.getresponse()
             return response.status, response.headers, response.read()
+
+    def save_record_at(self, timestamp, score):
+        with patch("pronounce_records.datetime") as clock:
+            clock.now.return_value = datetime.fromisoformat(timestamp)
+            return self.records.save(b"", "Display", {"reliable": True, "score": score},
+                                     False, source_text="Read this.")
 
     def test_folder_round_trip_with_feedback_and_zip_download(self):
         audio = BytesIO()
@@ -126,6 +134,17 @@ class RecordHttpTests(unittest.TestCase):
         self.assertNotIn(b"value='83.0'", after)
         self.assertTrue(removed.is_dir())
 
+    def test_bulk_recycle_rejects_requests_during_shutdown(self):
+        practice_id = self.records.save(b"", "Existing report", {"score": 80}, False,
+                                        source_text="Read this.")
+        self.server.stopping = True
+        with patch("pronounce_recycle.recycle_record") as recycle:
+            status, _, body = self.request("DELETE", "/practices")
+        self.assertEqual(status, 503)
+        self.assertEqual(json.loads(body), {"error": "录音工具正在退出。", "deleted": 0, "failed": 0})
+        recycle.assert_not_called()
+        self.assertEqual(self.records.ids(), [practice_id])
+
     def test_zip_only_id_is_not_read_or_deleted(self):
         self.records.root.mkdir()
         practice_id = "20260101-090000-000001"
@@ -137,6 +156,121 @@ class RecordHttpTests(unittest.TestCase):
         self.assertEqual(self.request("GET", f"/practice/{practice_id}/archive.zip")[0], 404)
         self.assertEqual(self.request("DELETE", f"/practice/{practice_id}/archive.zip")[0], 404)
         self.assertEqual(legacy.read_bytes(), before)
+
+    def test_bulk_delete_recycles_only_recognized_records_and_keeps_practice_days(self):
+        first = self.save_record_at("2026-01-01T12:00:00", 71)
+        second = self.save_record_at("2026-01-02T12:00:00", 83)
+        app.save_config({"hide_background": True, "practice_days": ["2025-12-31"]})
+        for name in ("notes", "20260103-120000-000000"):
+            (self.records.root / name).mkdir()
+            (self.records.root / name / "metadata.json").write_text("{}", encoding="utf-8")
+        (self.records.root / "notes" / "result.json").write_text("{}", encoding="utf-8")
+        legacy = self.records.root / "20260104-120000-000000.zip"
+        legacy.write_bytes(b"original legacy file")
+        _, _, before = self.request("GET", "/api/history/progress")
+        self.assertIn(b"value='83.0'", before)
+        self.assertIn(b"value='71.0'", before)
+        recycled = self.records.root.parent / "recycled"
+        recycled.mkdir()
+
+        def recycle_record(folder):
+            folder.rename(recycled / folder.name)
+
+        with patch("pronounce_recycle.recycle_record", side_effect=recycle_record) as recycle, \
+                patch.object(app, "rebuild_progress", wraps=app.rebuild_progress) as rebuild:
+            status, _, body = self.request("DELETE", "/practices")
+            self.assertEqual((status, json.loads(body)), (200, {"deleted": 2}))
+            status, _, body = self.request("DELETE", "/practices")
+            self.assertEqual((status, json.loads(body)), (200, {"deleted": 0}))
+            self.assertEqual(recycle.call_count, 2)
+            rebuild.assert_called_once_with()
+        self.assertEqual({path.name for path in recycled.iterdir()}, {first, second})
+        self.assertEqual(legacy.read_bytes(), b"original legacy file")
+        self.assertTrue((self.records.root / "notes" / "result.json").is_file())
+        self.assertTrue((self.records.root / "20260103-120000-000000" / "metadata.json").is_file())
+        self.assertEqual(json.loads(self.request("GET", "/practices")[2])["items"], [])
+        self.assertEqual(json.loads(self.request("GET", "/api/practice-stats")[2]), {"days": 3})
+        self.assertEqual(app.read_config(), {"hide_background": True,
+                                            "practice_days": ["2025-12-31", "2026-01-01", "2026-01-02"]})
+        self.assertNotIn(b"value='83.0'", (self.records.root / "练习进步.html").read_bytes())
+        self.assertTrue((self.records.root / "音素统计.json").is_file())
+
+    def test_bulk_delete_continues_after_recycle_failure(self):
+        first = self.save_record_at("2026-01-01T12:00:00", 71)
+        second = self.save_record_at("2026-01-02T12:00:00", 83)
+        recycled = self.records.root.parent / "recycled"
+
+        def recycle(folder):
+            if folder.name == second:
+                raise PermissionError("record in use")
+            folder.rename(recycled)
+
+        with patch("pronounce_recycle.recycle_record", side_effect=recycle) as recycle_mock, \
+                patch.object(app, "rebuild_progress", wraps=app.rebuild_progress) as rebuild:
+            status, _, body = self.request("DELETE", "/practices")
+        payload = json.loads(body)
+        self.assertEqual(status, 503)
+        self.assertEqual((payload["deleted"], payload["failed"]), (1, 1))
+        self.assertIsInstance(payload["error"], str)
+        self.assertEqual([item.args[0].name for item in recycle_mock.call_args_list], [second, first])
+        self.assertEqual(self.records.ids(), [second])
+        self.assertTrue(recycled.is_dir())
+        rebuild.assert_called_once_with()
+        self.assertEqual(json.loads(self.request("GET", "/api/practice-stats")[2])["days"], 2)
+
+    def test_bulk_delete_leaves_records_when_practice_days_cannot_be_saved(self):
+        practice_id = self.save_record_at("2026-01-01T12:00:00", 71)
+        app.save_config({"practice_days": ["2025-12-31"]})
+        before = app.CONFIG_FILE.read_bytes()
+        with patch.object(app, "save_config", side_effect=PermissionError("config in use")), \
+                patch("pronounce_recycle.recycle_record") as recycle:
+            status, _, body = self.request("DELETE", "/practices")
+        payload = json.loads(body)
+        self.assertEqual(status, 503)
+        self.assertEqual((payload["deleted"], payload["failed"]), (0, 1))
+        recycle.assert_not_called()
+        self.assertEqual(self.records.ids(), [practice_id])
+        self.assertEqual(app.CONFIG_FILE.read_bytes(), before)
+        self.assertEqual(json.loads(self.request("GET", "/api/practice-stats")[2])["days"], 2)
+
+    def test_bulk_delete_requires_local_request(self):
+        with patch("pronounce_recycle.recycle_record") as recycle:
+            self.assertEqual(self.request("DELETE", "/practices", local=False)[0], 403)
+            self.assertEqual(self.request("DELETE", "/practices", headers={"Origin": "http://example.invalid"})[0], 403)
+            self.assertEqual(self.request("DELETE", "/practices", headers={"Host": "example.invalid"})[0], 403)
+            recycle.assert_not_called()
+
+    def test_practice_stats_wait_for_bulk_delete_snapshot(self):
+        self.save_record_at("2026-01-01T12:00:00", 71)
+        persisting_days, getting_stats, continue_delete = Event(), Event(), Event()
+        remember = app.remember_practice_days
+        status_snapshot = app.config_status
+
+        def remember_after_stats_start(practice_ids):
+            persisting_days.set()
+            if not continue_delete.wait(4):
+                raise OSError("timed out waiting for test to begin stats request")
+            remember(practice_ids)
+
+        def snapshot(*args):
+            getting_stats.set()
+            return status_snapshot(*args)
+
+        recycled = self.records.root.parent / "recycled"
+        with patch.object(app, "remember_practice_days", side_effect=remember_after_stats_start), \
+                patch.object(app, "config_status", side_effect=snapshot), \
+                patch("pronounce_recycle.recycle_record", side_effect=lambda folder: folder.rename(recycled)), \
+                ThreadPoolExecutor(max_workers=2) as requests:
+            deletion = requests.submit(self.request, "DELETE", "/practices")
+            try:
+                self.assertTrue(persisting_days.wait(4))
+                stats = requests.submit(self.request, "GET", "/api/practice-stats")
+                self.assertTrue(getting_stats.wait(4))
+            finally:
+                continue_delete.set()
+            self.assertEqual(deletion.result()[0], 200)
+            status, _, body = stats.result()
+            self.assertEqual((status, json.loads(body)), (200, {"days": 1}))
 
     def test_export_can_spool_a_larger_record(self):
         audio = Random(42).randbytes(2 * 1024 * 1024 + 1024)

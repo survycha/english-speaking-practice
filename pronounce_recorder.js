@@ -28,6 +28,8 @@ const recordStatus = document.getElementById("record-status");
 const assessStatus = document.getElementById("assess-status");
 const result = document.getElementById("result");
 const refreshPracticesButton = document.getElementById("refresh-practices");
+const deleteAllPracticesButton = document.getElementById("delete-all-practices");
+const deletePracticesDialog = document.getElementById("delete-practices-dialog");
 const openPracticeDirectoryButton = document.getElementById("open-practice-directory");
 const practiceList = document.getElementById("practice-list");
 const practiceCount = document.getElementById("practice-count");
@@ -78,6 +80,7 @@ let backgroundChannel;
 let sessionEvents;
 let listRequest = 0;
 let detailRequest;
+let deletingAllPractices = false;
 const busyPractices = new Set();
 const practiceActions = { view: viewPractice, export: exportPracticeArchive, delete: deletePractice };
 
@@ -523,7 +526,7 @@ async function viewPractice(id) {
 function updatePracticeButtons(row) {
   const busy = busyPractices.has(row.dataset.practiceId);
   for (const button of row.querySelectorAll("button[data-action]")) {
-    button.disabled = busy && button.dataset.action !== "view";
+    button.disabled = deletingAllPractices || (busy && button.dataset.action !== "view");
   }
 }
 
@@ -544,6 +547,18 @@ function updatePracticeCount() {
   const count = practiceList.childElementCount;
   practiceList.hidden = count === 0;
   practiceCount.textContent = `（${count}）`;
+  updateDeleteAllPracticesButton();
+}
+
+function updateDeleteAllPracticesButton() {
+  deleteAllPracticesButton.disabled = deletingAllPractices || busyPractices.size > 0 ||
+    refreshPracticesButton.disabled || practiceList.childElementCount === 0;
+}
+
+function setDeletingAllPractices(active) {
+  deletingAllPractices = active;
+  updateDeleteAllPracticesButton();
+  for (const row of practiceList.children) updatePracticeButtons(row);
 }
 
 function setPracticeBusy(id, busy) {
@@ -551,6 +566,7 @@ function setPracticeBusy(id, busy) {
   else busyPractices.delete(id);
   const row = practiceList.querySelector(`[data-practice-id="${id}"]`);
   if (row) updatePracticeButtons(row);
+  updateDeleteAllPracticesButton();
 }
 
 function forgetPractice(id) {
@@ -581,6 +597,7 @@ async function openPracticeDirectory() {
 async function refreshPractices(message = "") {
   const request = ++listRequest;
   refreshPracticesButton.disabled = true;
+  updateDeleteAllPracticesButton();
   practiceStatus.textContent = message || "正在读取已保存记录……";
   try {
     const response = await fetch("/practices");
@@ -606,7 +623,10 @@ async function refreshPractices(message = "") {
       practiceStatus.textContent = message ? `${message} 列表刷新失败，请重试。` : "读取记录失败，请重试。";
     }
   } finally {
-    if (request === listRequest) refreshPracticesButton.disabled = false;
+    if (request === listRequest) {
+      refreshPracticesButton.disabled = false;
+      updateDeleteAllPracticesButton();
+    }
   }
 }
 
@@ -657,6 +677,33 @@ async function deletePractice(id) {
     practiceStatus.textContent = "删除请求未完成，请刷新列表后确认文件状态。";
   } finally {
     setPracticeBusy(id, false);
+  }
+}
+
+async function deleteAllPractices() {
+  if (deleteAllPracticesButton.disabled) return;
+  setDeletingAllPractices(true);
+  practiceStatus.textContent = "正在将已保存记录移到回收站……";
+  let message;
+
+  try {
+    const response = await fetch("/practices", { method: "DELETE", headers: LOCAL_REQUEST_HEADERS });
+    const data = await response.json().catch(() => null);
+    const deleted = Number.isSafeInteger(data?.deleted) && data.deleted >= 0 ? data.deleted : null;
+    if (response.ok && deleted !== null) {
+      message = deleted ? `已将 ${deleted} 条记录移到回收站。` : "没有可删除的已保存记录。";
+    } else {
+      const error = typeof data?.error === "string" ? data.error : "未能删除所有记录，请重试。";
+      message = deleted ? `已将 ${deleted} 条记录移到回收站。${error}` : error;
+    }
+  } catch {
+    message = "删除请求未完成，请核对刷新后的记录列表。";
+  }
+
+  try {
+    await refreshPractices(message);
+  } finally {
+    setDeletingAllPractices(false);
   }
 }
 
@@ -878,6 +925,13 @@ aiEffort.addEventListener("change", updateAIControls);
 hideBackgroundControl.addEventListener("change", saveBackgroundPreference);
 modelAvatar.addEventListener("error", () => { modelAvatar.hidden = true; });
 refreshPracticesButton.addEventListener("click", () => refreshPractices());
+deleteAllPracticesButton.addEventListener("click", () => {
+  deletePracticesDialog.returnValue = "";
+  deletePracticesDialog.showModal();
+});
+deletePracticesDialog.addEventListener("close", () => {
+  if (deletePracticesDialog.returnValue === "confirm") void deleteAllPractices();
+});
 openPracticeDirectoryButton.addEventListener("click", openPracticeDirectory);
 document.getElementById("close-practice").addEventListener("click", closePractice);
 practiceList.addEventListener("click", ({ target }) => {

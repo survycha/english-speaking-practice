@@ -229,7 +229,7 @@ def _progress_page(daily, readings):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>练习进步</title>
+<title>进步程度</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; color: #172c28; background: #f1f5ee; font: 1rem/1.55 system-ui, sans-serif; }
@@ -256,7 +256,7 @@ def _progress_page(daily, readings):
 </style>
 </head>
 <body><main>
-<h1>练习进步</h1>
+<h1>进步程度</h1>
 <p>页面汇总可靠评分。一天内有多次练习时，各分数显示中位数。练习内容相同的朗读更便于比较。</p>
 """ + "".join(sections) + "\n</main></body></html>\n").encode("utf-8")
 

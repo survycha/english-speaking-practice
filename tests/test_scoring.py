@@ -1,8 +1,9 @@
 from io import BytesIO
 import unittest
+from unittest.mock import Mock, patch
 import wave
 
-from pronounce_scoring import SAMPLE_RATE, make_summary, read_pcm
+from pronounce_scoring import ModelCacheError, SAMPLE_RATE, _assess_with_cache, make_summary, read_pcm
 
 
 def make_wav(frames, *, rate=SAMPLE_RATE, channels=1):
@@ -11,6 +12,54 @@ def make_wav(frames, *, rate=SAMPLE_RATE, channels=1):
         wav.setparams((channels, 2, rate, 0, "NONE", "not compressed"))
         wav.writeframes(bytes(frames * channels * 2))
     return out.getvalue()
+
+
+class ModelCacheTests(unittest.TestCase):
+    def test_cached_scoring_stays_offline_and_restores_hub_mode(self):
+        from huggingface_hub import constants
+
+        def assess():
+            self.assertTrue(constants.HF_HUB_OFFLINE)
+            return {"score": 86}
+
+        with patch.object(constants, "HF_HUB_OFFLINE", False), patch("pronounce_scoring._model_cache_missing") as missing:
+            self.assertEqual(_assess_with_cache(assess, "Read this."), {"score": 86})
+            self.assertFalse(constants.HF_HUB_OFFLINE)
+            missing.assert_not_called()
+
+    def test_only_missing_models_retry_online_once(self):
+        from huggingface_hub import constants
+
+        with patch.object(constants, "HF_HUB_OFFLINE", False):
+            for cache_missing in (True, False):
+                with self.subTest(cache_missing=cache_missing):
+                    modes = []
+
+                    def assess():
+                        modes.append(constants.HF_HUB_OFFLINE)
+                        if len(modes) == 1:
+                            raise OSError("local model load failed")
+                        return {"score": 86}
+
+                    with patch("pronounce_scoring._model_cache_missing", return_value=cache_missing):
+                        if cache_missing:
+                            self.assertEqual(_assess_with_cache(assess, "Read this."), {"score": 86})
+                        else:
+                            with self.assertRaisesRegex(OSError, "local model load failed"):
+                                _assess_with_cache(assess, "Read this.")
+                    self.assertEqual(modes, [True, False] if cache_missing else [True])
+                    self.assertFalse(constants.HF_HUB_OFFLINE)
+
+    def test_explicit_global_offline_mode_does_not_retry_online(self):
+        from huggingface_hub import constants
+
+        assess = Mock(side_effect=OSError("missing local model"))
+        with patch.object(constants, "HF_HUB_OFFLINE", True), \
+                patch("pronounce_scoring._model_cache_missing", return_value=True):
+            with self.assertRaises(ModelCacheError):
+                _assess_with_cache(assess, "")
+            assess.assert_called_once()
+            self.assertTrue(constants.HF_HUB_OFFLINE)
 
 
 class ScoringTests(unittest.TestCase):
