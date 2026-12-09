@@ -84,10 +84,22 @@ class AISettingsTests(unittest.TestCase):
         })
         output = dict(FEEDBACK, feedback="继续练习 🎧")
         with patch.object(ai, "_completion", return_value=output) as completion:
-            feedback = ai.generate_feedback({"transcribe": "测试 " + FAKE_KEY, "score": 61}, {})
+            feedback = ai.generate_feedback({"transcribe": "测试 " + FAKE_KEY, "score": 61}, {},
+                                            goal="  准备英文面试 🎧 " + FAKE_KEY + "  ")
         self.assertEqual(feedback["feedback"], output["feedback"])
         self.assertEqual(completion.call_args.args[3], FAKE_KEY)
-        self.assertNotIn(FAKE_KEY, completion.call_args.args[4]["current"]["result"]["transcribe"])
+        current = completion.call_args.args[4]["current"]
+        self.assertNotIn(FAKE_KEY, current["result"]["transcribe"])
+        self.assertEqual(current["goal"], "准备英文面试 🎧 " + ai.REDACTED_CREDENTIAL)
+
+    def test_invalid_goals_do_not_reach_the_provider(self):
+        self.write_settings({"provider": "deepseek", "keyrings": {"deepseek": [FAKE_KEY]}})
+        with patch.object(ai, "_completion") as completion:
+            for goal in (None, [], "字" * 201, "两行\n目标", "坏字符\ud800"):
+                with self.subTest(goal=goal), self.assertRaises(ai.AIError) as error:
+                    ai.generate_feedback({"score": 61}, {}, goal=goal)
+                self.assertEqual(error.exception.status, 400)
+            completion.assert_not_called()
 
     def test_history_defaults_on_and_cli_can_disable_the_actual_request(self):
         self.assertTrue(ai.history_enabled())
@@ -174,6 +186,27 @@ class EvidenceTests(unittest.TestCase):
 
 
 class ProviderResponseTests(unittest.TestCase):
+    def test_exam_guidance_applies_only_to_relevant_goals_with_enough_evidence(self):
+        scores = {"accuracy": 94, "fluency": 93}
+        cases = (
+            ("准备英文面试", {"reliable": True, "scores": scores}, "read", False, False),
+            ("IELTS Speaking 7.0", {"reliable": True, "scores": scores}, "read", True, True),
+            ("雅思 7.0", {"reliable": True, "score": 96}, "read", True, False),
+            ("托福 5.0", {"reliable": True, "scores": {"accuracy": 94, "fluency": True}}, "read", True, False),
+            ("托福 5.0", {"reliable": False, "scores": scores}, "free", True, False),
+            ("托福 5.0", {"reliable": True, "scores": scores}, "free", True, True),
+        )
+        for provider, message_field in (("deepseek", "messages"), ("gpt", "input")):
+            spec = ai.PROVIDERS[provider]
+            for goal, result, mode, has_score_rule, has_style_rule in cases:
+                with self.subTest(provider=provider, goal=goal, result=result):
+                    evidence = ai._evidence(result, {"mode": mode}, None, (), goal=goal)
+                    _, request = ai._request_parameters(provider, spec, spec.default_model,
+                                                        spec.default_effort, FAKE_KEY, evidence)
+                    prompt = request[message_field][0]["content"]
+                    self.assertEqual("不能把本机分数换算" in prompt, has_score_rule)
+                    self.assertEqual(ai.EXAM_GOAL_GUIDANCE in prompt, has_style_rule)
+
     def test_registered_providers_keep_their_request_and_response_contracts(self):
         evidence = ai._evidence({"words": [{"word": "test", "start": 0.1}], "reliable": True},
                                 {"mode": "free", "prompt": "What did you read?"}, None, ())

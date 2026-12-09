@@ -483,7 +483,8 @@ class RecorderHandler(BaseHTTPRequestHandler):
                             history = history_context(RECORDS, practice_id, metadata, result=result)
                     except (OSError, ValueError, RuntimeError):
                         traceback.print_exc()
-                feedback = generate_feedback(result, metadata, provider, effort, model, history=history)
+                feedback = generate_feedback(result, metadata, provider, effort, model,
+                                             history=history, goal=request.get("goal", ""))
             except AIError as error:
                 self.json_response(error.status, error=str(error))
                 return

@@ -68,12 +68,14 @@ class RecordHttpTests(unittest.TestCase):
         with patch.object(app, "generate_feedback", return_value=provider_feedback) as coach, \
                 patch.object(app, "history_enabled", return_value=True), \
                 patch.object(app, "history_context", return_value=history):
-            status, _, body = self.request("POST", "/api/ai/evaluate", {"id": practice_id})
+            status, _, body = self.request("POST", "/api/ai/evaluate",
+                                           {"id": practice_id, "goal": "准备英文面试"})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(body)["feedback_file"], "feedback/deepseek.json")
         self.assertEqual(coach.call_args.args[0], current)
         self.assertEqual(coach.call_args.args[1]["prompt"], "What makes you happy?")
         self.assertEqual(coach.call_args.kwargs["history"], history)
+        self.assertEqual(coach.call_args.kwargs["goal"], "准备英文面试")
         self.assertNotIn("DISPLAY_ONLY_DO_NOT_SEND", repr(coach.call_args))
 
         status, headers, body = self.request("GET", f"/practice/{practice_id}/archive.zip")
@@ -106,6 +108,7 @@ class RecordHttpTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("feedback_file", json.loads(data))
         self.assertIsNone(coach.call_args.kwargs["history"])
+        self.assertEqual(coach.call_args.kwargs["goal"], "")
         history.assert_not_called()
         self.assertEqual(self.request("GET", f"/practice/{practice_id}/report.md")[0], 404)
         self.assertEqual(self.request("GET", f"/practice/{practice_id}/archive.zip")[0], 200)

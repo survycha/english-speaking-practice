@@ -43,6 +43,7 @@ const backgroundStatus = document.getElementById("background-status");
 const modelAvatar = document.getElementById("model-avatar");
 const aiModel = document.getElementById("ai-model");
 const aiEffort = document.getElementById("ai-effort");
+const aiGoal = document.getElementById("ai-goal");
 const generateAIButton = document.getElementById("generate-ai");
 const aiProviders = document.getElementById("ai-providers");
 const aiDisclosure = document.getElementById("ai-disclosure");
@@ -136,7 +137,7 @@ function showProvider(provider, preferredEffort = provider?.effort) {
   aiDisclosure.hidden = !provider;
   if (provider) {
     const history = aiSettings.history_enabled === false ? "" : "，按需附上近期评分与音素统计";
-    aiDisclosure.textContent = `生成评价时，${provider.label} 会收到本次完整评估数据和练习元数据${history}。录音和往期的原文、转写留在本机。`;
+    aiDisclosure.textContent = `生成评价时，${provider.label} 会收到本次完整评估数据、练习元数据和填写的额外要求或目标${history}。录音和往期的原文、转写留在本机。`;
   }
   const icon = provider?.avatar;
   if (typeof icon === "string" && /^\/(?!\/)[A-Za-z0-9/_\-.]+$/.test(icon)) {
@@ -395,7 +396,7 @@ async function generateAIFeedback() {
   updateAIControls();
   try {
     const response = await postJSON("/api/ai/evaluate", {
-      id, provider: provider.id, model, effort: aiEffort.value,
+      id, provider: provider.id, model, effort: aiEffort.value, goal: aiGoal.value.trim(),
     }, request.signal);
     const data = await response.json().catch(() => null);
     if (aiRequest !== request || currentPracticeId !== id) return;

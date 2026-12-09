@@ -12,3 +12,5 @@
 /.pronounce-run-port
 /英语口语练习工具.zip
 __pycache__/
+/.pronounce-update-stage-*/
+/更新备份-v*/

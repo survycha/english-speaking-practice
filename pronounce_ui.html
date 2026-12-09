@@ -127,10 +127,10 @@
     .practice-history .status:empty { min-height: 0; margin-top: 0; }
     .ai-controls { display: flex; align-items: end; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
     .ai-control { display: grid; gap: 5px; max-width: 100%; font-size: .9rem; }
-    .ai-control select {
+    .ai-generate { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .ai-control select, .ai-goal {
       width: 100%;
       min-height: 44px;
-      min-width: 10rem;
       padding: 8px 10px;
       font: inherit;
       color: inherit;
@@ -138,7 +138,11 @@
       border: 1px solid var(--border);
       border-radius: 9px;
     }
+    .ai-control select { min-width: 10rem; }
     .ai-control select:disabled { color: #586963; background: #edf2ee; }
+    .ai-goal { width: clamp(8rem, 17vw, 12rem); min-width: 0; font-size: .9rem; }
+    .ai-goal::placeholder { color: #67756e; opacity: 1; }
+    .ai-generate button { flex-shrink: 0; }
     .ai-response { margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .ai-task { margin-top: 14px; padding: 12px 14px; background: #f4f7f1; border: 1px solid var(--border); border-radius: 10px; }
     .ai-task h3 { margin: 0 0 6px; font-size: .92rem; }
@@ -267,7 +271,11 @@
           <label class="ai-control">推理强度
             <select id="ai-effort" disabled></select>
           </label>
-          <button class="primary" id="generate-ai" type="button" disabled>生成AI评价</button>
+          <div class="ai-generate">
+            <input class="ai-goal" id="ai-goal" type="text" maxlength="200"
+              placeholder="额外要求/目标" aria-label="额外要求/目标（选填）">
+            <button class="primary" id="generate-ai" type="button" disabled>生成AI评价</button>
+          </div>
         </div>
         <p class="hint" id="ai-providers" hidden></p>
         <p class="hint" id="ai-disclosure" hidden></p>
