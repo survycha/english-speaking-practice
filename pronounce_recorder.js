@@ -4,6 +4,7 @@ const SAMPLE_RATE = 16000;
 const MAX_SECONDS = 120;
 const MIN_SECONDS = 0.6;
 const PRACTICE_ID = /^[0-9]{8}-[0-9]{6}-(?:[0-9]{6}|[a-f0-9]{8})$/;
+const LOCAL_REQUEST_HEADERS = { "X-Pronounce-Request": "1" };
 
 const sourceText = document.getElementById("source-text");
 const topicText = document.getElementById("topic-text");
@@ -65,9 +66,18 @@ let configRequest = 0;
 let backgroundChannel;
 let sessionEvents;
 let listRequest = 0;
-let detailRequest = 0;
-const deletingPractices = new Set();
-const practiceActions = { view: viewPractice, open: openPracticeArchive, delete: deletePractice };
+let detailRequest;
+const busyPractices = new Set();
+const practiceActions = { view: viewPractice, export: exportPracticeArchive, delete: deletePractice };
+
+function postJSON(path, data, signal) {
+  return fetch(path, {
+    method: "POST",
+    headers: { ...LOCAL_REQUEST_HEADERS, "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+    signal,
+  });
+}
 
 function updateAIControls() {
   const locked = aiSelectionRequest || aiRequest;
@@ -94,6 +104,8 @@ function resetAIFeedback() {
   aiRequest = undefined;
   aiFeedback.textContent = "";
   aiFeedback.hidden = true;
+  aiTask.hidden = true;
+  aiTaskContent.textContent = "";
   showAIAvailability();
   updateAIControls();
 }
@@ -188,11 +200,7 @@ async function selectAIModel() {
   showProvider(provider, provider?.id === aiSettings.provider ? oldEffort : provider?.effort);
   updateAIControls();
   try {
-    const response = await fetch("/api/ai/select", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pronounce-Request": "1" },
-      body: JSON.stringify({ provider: provider?.id ?? "", model }),
-    });
+    const response = await postJSON("/api/ai/select", { provider: provider?.id ?? "", model });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw new Error(data?.error || "无法切换模型，请重试。");
     applyAISettings(data);
@@ -245,11 +253,7 @@ async function saveBackgroundPreference() {
   hideBackgroundControl.disabled = true;
   backgroundStatus.textContent = "";
   try {
-    const response = await fetch("/api/config", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pronounce-Request": "1" },
-      body: JSON.stringify({ hide_background: requested }),
-    });
+    const response = await postJSON("/api/config", { hide_background: requested });
     const data = await response.json().catch(() => null);
     if (!response.ok || typeof data?.hide_background !== "boolean") {
       throw new Error(data?.error || "无法保存后台设置，请重试。");
@@ -294,6 +298,7 @@ async function generateAIFeedback() {
   const id = currentPracticeId;
   const model = aiModel.value;
   const provider = providerForModel(model);
+  if (!provider) return;
   const label = provider.models.find(({ id }) => id === model).label;
   const request = new AbortController();
   aiRequest = request;
@@ -302,12 +307,9 @@ async function generateAIFeedback() {
   aiStatus.textContent = `正在请 ${label} 评价本次练习……`;
   updateAIControls();
   try {
-    const response = await fetch("/api/ai/evaluate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pronounce-Request": "1" },
-      body: JSON.stringify({ id, provider: provider.id, model, effort: aiEffort.value }),
-      signal: request.signal,
-    });
+    const response = await postJSON("/api/ai/evaluate", {
+      id, provider: provider.id, model, effort: aiEffort.value,
+    }, request.signal);
     const data = await response.json().catch(() => null);
     if (aiRequest !== request || currentPracticeId !== id) return;
     if (!response.ok) {
@@ -329,8 +331,8 @@ async function generateAIFeedback() {
     nextInput.value = task.text;
     awaitingNextTake = true;
     const nextStep = suggestReading ? "已将建议填入「朗读原文」。" : "已切换到自由模式，题目已填入。";
-    const archiveStatus = data.archive_error || (data.archive_entry ? `已将「${data.archive_entry}」保存到本次 ZIP。` : "");
-    aiStatus.textContent = archiveStatus ? `${nextStep}${archiveStatus}` : nextStep;
+    const saveStatus = data.save_error || (data.feedback_file ? `AI 评价已保存为「${data.feedback_file}」。` : "");
+    aiStatus.textContent = `${nextStep}${saveStatus}`;
     setState(state);
   } catch {
     if (aiRequest === request) aiStatus.textContent = "无法连接评价服务，请确认本机工具和网络可用。";
@@ -364,6 +366,12 @@ function clearReport() {
   resetAIFeedback();
 }
 
+function invalidateReport() {
+  if (result.hidden || awaitingNextTake) return;
+  clearReport();
+  assessStatus.textContent = "练习内容已更改，可以用当前录音重新评估。";
+}
+
 function clearRecording() {
   preview.pause();
   preview.removeAttribute("src");
@@ -384,7 +392,8 @@ function setRecording(blob) {
 }
 
 function closePractice() {
-  detailRequest += 1;
+  detailRequest?.abort();
+  detailRequest = undefined;
   openedPracticeId = undefined;
   practiceDetail.hidden = true;
   practiceDetailStatus.textContent = "";
@@ -392,45 +401,66 @@ function closePractice() {
   practiceReport.hidden = true;
 }
 
-async function viewPractice(item) {
-  if (openedPracticeId === item.id) {
+async function viewPractice(id) {
+  if (openedPracticeId === id) {
     closePractice();
     return;
   }
   closePractice();
-  const request = detailRequest;
-  openedPracticeId = item.id;
-  practiceDetailName.textContent = item.filename;
+  const request = new AbortController();
+  detailRequest = request;
+  openedPracticeId = id;
+  practiceDetailName.textContent = id;
   practiceDetailStatus.textContent = "正在读取报告……";
   practiceDetail.hidden = false;
   practiceDetail.scrollIntoView({ block: "nearest" });
 
   try {
-    const response = await fetch(`/practice/${item.id}/report.md`);
+    const response = await fetch(`/practice/${id}/report.md`, { signal: request.signal });
     if (!response.ok) throw new Error("无法读取报告");
     const report = await response.text();
-    if (request !== detailRequest) return;
+    if (detailRequest !== request) return;
     practiceReport.textContent = report.replace(/^# |^ {4}/gm, "");
     practiceReport.hidden = false;
     practiceDetailStatus.textContent = "";
   } catch {
-    if (request === detailRequest) practiceDetailStatus.textContent = "无法读取这份报告。";
+    if (detailRequest === request) practiceDetailStatus.textContent = "无法读取这份报告。";
+  } finally {
+    if (detailRequest === request) detailRequest = undefined;
+  }
+}
+
+function updatePracticeButtons(row) {
+  const busy = busyPractices.has(row.dataset.practiceId);
+  for (const button of row.querySelectorAll("button[data-action]")) {
+    button.disabled = busy && button.dataset.action !== "view";
   }
 }
 
 function makePracticeItem(item) {
   const row = practiceTemplate.content.firstElementChild.cloneNode(true);
   row.dataset.practiceId = item.id;
-  row.querySelector(".practice-name").textContent = item.filename;
+  row.querySelector(".practice-name").textContent = item.id;
   row.querySelector(".practice-type").textContent =
     item.has_wav === true ? "含录音" : item.has_wav === false ? "仅报告" : "内容状态未知";
-  for (const button of row.querySelectorAll("button")) {
-    const { action } = button.dataset;
-    button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
-    button.disabled = action === "delete" && deletingPractices.has(item.id);
-    button.addEventListener("click", () => practiceActions[action](item, button));
+  for (const button of row.querySelectorAll("button[data-action]")) {
+    button.setAttribute("aria-label", `${button.textContent} ${item.id}`);
   }
+  updatePracticeButtons(row);
   return row;
+}
+
+function updatePracticeCount() {
+  const count = practiceList.childElementCount;
+  practiceList.hidden = count === 0;
+  practiceCount.textContent = `（${count}）`;
+}
+
+function setPracticeBusy(id, busy) {
+  if (busy) busyPractices.add(id);
+  else busyPractices.delete(id);
+  const row = practiceList.querySelector(`[data-practice-id="${id}"]`);
+  if (row) updatePracticeButtons(row);
 }
 
 function forgetPractice(id) {
@@ -438,7 +468,7 @@ function forgetPractice(id) {
   if (currentPracticeId === id) {
     currentPracticeId = undefined;
     recordingDownload.hidden = !wav;
-    assessStatus.textContent = "本次评估仍可查看，保存的 ZIP 已移除。";
+    assessStatus.textContent = "本次评估仍可查看，保存的记录已移除。";
     resetAIFeedback();
   }
 }
@@ -446,11 +476,7 @@ function forgetPractice(id) {
 async function openPracticeDirectory() {
   openPracticeDirectoryButton.disabled = true;
   try {
-    const response = await fetch("/api/history/open-directory", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Pronounce-Request": "1" },
-      body: "{}",
-    });
+    const response = await postJSON("/api/history/open-directory", {});
     if (!response.ok) {
       const data = await response.json().catch(() => null);
       practiceStatus.textContent = typeof data?.error === "string" ? data.error : "无法打开记录目录，请重试。";
@@ -477,14 +503,13 @@ async function refreshPractices(message = "") {
     const data = await response.json();
     if (request !== listRequest) return;
     if (!Array.isArray(data?.items)) throw new Error("记录列表格式有误");
-    const items = data.items.filter((item) => typeof item?.id === "string" &&
-      PRACTICE_ID.test(item.id) && item.filename === `${item.id}.zip`);
+    const items = data.items.filter((item) => item?.kind === "folder" && typeof item.id === "string" &&
+      PRACTICE_ID.test(item.id) && item.filename === item.id);
     const savedIds = new Set(items.map((item) => item.id));
     if (openedPracticeId && !savedIds.has(openedPracticeId)) forgetPractice(openedPracticeId);
     if (currentPracticeId && !savedIds.has(currentPracticeId)) forgetPractice(currentPracticeId);
     practiceList.replaceChildren(...items.map(makePracticeItem));
-    practiceList.hidden = items.length === 0;
-    practiceCount.textContent = `（${items.length}）`;
+    updatePracticeCount();
     practiceStatus.textContent = [message, items.length ? "" : "还没有已保存的评估。"].filter(Boolean).join(" ");
   } catch {
     if (request === listRequest) {
@@ -495,51 +520,53 @@ async function refreshPractices(message = "") {
   }
 }
 
-async function openPracticeArchive(item, button) {
-  button.disabled = true;
+async function exportPracticeArchive(id) {
+  if (busyPractices.has(id)) return;
+  setPracticeBusy(id, true);
+  practiceStatus.textContent = "";
   try {
-    const response = await fetch(`/practice/${item.id}/open`, {
-      method: "POST",
-      headers: { "X-Pronounce-Request": "1" },
-    });
+    const response = await fetch(`/practice/${id}/archive.zip`);
     if (!response.ok) {
       const data = await response.json().catch(() => null);
-      practiceStatus.textContent = typeof data?.error === "string" ? data.error : "无法打开 ZIP，请重试。";
+      practiceStatus.textContent = typeof data?.error === "string" ? data.error : "无法导出这份记录，请重试。";
+      return;
     }
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${id}.zip`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 30_000);
   } catch {
-    practiceStatus.textContent = "无法打开 ZIP，请确认本机录音工具仍在运行。";
+    practiceStatus.textContent = "导出失败，请确认本机录音工具仍在运行。";
   } finally {
-    button.disabled = false;
+    setPracticeBusy(id, false);
   }
 }
 
-async function deletePractice(item, button) {
-  if (deletingPractices.has(item.id) ||
-      !window.confirm(`把 ${item.filename} 移到 Windows 回收站？包内的报告和录音会一起移走。`)) return;
-  deletingPractices.add(item.id);
-  button.disabled = true;
+async function deletePractice(id) {
+  if (busyPractices.has(id) ||
+      !window.confirm(`把 ${id} 移到 Windows 回收站？这份记录中保存的文件会一起移走。`)) return;
+  setPracticeBusy(id, true);
 
   try {
-    const response = await fetch(`/practice/${item.id}/archive.zip`, {
+    const response = await fetch(`/practice/${id}/archive.zip`, {
       method: "DELETE",
-      headers: { "X-Pronounce-Request": "1" },
+      headers: LOCAL_REQUEST_HEADERS,
     });
     if (!response.ok && response.status !== 404) {
       const data = await response.json().catch(() => null);
       practiceStatus.textContent = typeof data?.error === "string" ? data.error : "删除失败，请重试。";
       return;
     }
-    forgetPractice(item.id);
-    practiceList.querySelector(`[data-practice-id="${item.id}"]`)?.remove();
-    practiceList.hidden = practiceList.childElementCount === 0;
-    practiceCount.textContent = `（${practiceList.childElementCount}）`;
-    void refreshPractices(response.ok ? `已将 ${item.filename} 移到回收站。` : "这份 ZIP 已从记录目录移除。");
+    forgetPractice(id);
+    practiceList.querySelector(`[data-practice-id="${id}"]`)?.remove();
+    updatePracticeCount();
+    void refreshPractices(response.ok ? `已将 ${id} 移到回收站。` : "这份记录已从保存目录移除。");
   } catch {
     practiceStatus.textContent = "删除请求未完成，请刷新列表后确认文件状态。";
   } finally {
-    deletingPractices.delete(item.id);
-    const currentButton = practiceList.querySelector(`[data-practice-id="${item.id}"] [data-action="delete"]`);
-    if (currentButton) currentButton.disabled = false;
+    setPracticeBusy(id, false);
   }
 }
 
@@ -634,7 +661,6 @@ async function startRecording() {
     recordStatus.textContent = "当前页面无法使用浏览器录音。请通过工具打开本机页面，并使用 Edge 或 Chrome。";
     return;
   }
-  if (aiRequest) resetAIFeedback();
   const request = Symbol();
   permissionRequest = request;
   setState("permission");
@@ -705,7 +731,7 @@ async function assessRecording() {
     query.set(free ? "topic" : "text", text);
     const response = await fetch(`/api/v2/assess?${query}`, {
       method: "POST",
-      headers: { "Content-Type": "audio/wav", "X-Pronounce-Request": "1" },
+      headers: { ...LOCAL_REQUEST_HEADERS, "Content-Type": "audio/wav" },
       body: wav,
     });
     if (response.status === 404) {
@@ -732,7 +758,7 @@ async function assessRecording() {
     currentPracticeId = data.id;
     recordingDownload.hidden = true;
     const contents = data.has_wav ? "报告和录音" : "报告";
-    assessStatus.textContent = `评估完成，${contents}已保存到 ${data.id}.zip。`;
+    assessStatus.textContent = `评估完成，${contents}已保存到记录「${data.id}」。`;
     showAIAvailability();
     void refreshPracticeStats();
     void refreshPractices();
@@ -757,12 +783,11 @@ modelAvatar.addEventListener("error", () => { modelAvatar.hidden = true; });
 refreshPracticesButton.addEventListener("click", () => refreshPractices());
 openPracticeDirectoryButton.addEventListener("click", openPracticeDirectory);
 document.getElementById("close-practice").addEventListener("click", closePractice);
-
-function invalidateReport() {
-  if (result.hidden || awaitingNextTake) return;
-  clearReport();
-  assessStatus.textContent = "练习内容已更改，可以用当前录音重新评估。";
-}
+practiceList.addEventListener("click", ({ target }) => {
+  const button = target.closest("button[data-action]");
+  const row = button?.closest("[data-practice-id]");
+  if (row && !button.disabled) void practiceActions[button.dataset.action](row.dataset.practiceId);
+});
 
 practiceModes.addEventListener("change", ({ target }) => {
   setPracticeMode(target.value);

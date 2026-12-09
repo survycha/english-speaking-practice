@@ -1,18 +1,20 @@
-"""Move a saved ZIP to Windows Recycle Bin with permanent deletion disabled."""
+"""Move a saved practice record to Windows Recycle Bin."""
 
 from pathlib import Path
-from stat import S_ISREG
+from stat import FILE_ATTRIBUTE_REPARSE_POINT, S_ISDIR
 
 
 # FOFX_RECYCLEONDELETE is missing from pywin32's generated shell constants.
 RECYCLE_ON_DELETE = 0x00080000
 
 
-def recycle_file(path: Path) -> None:
-    """Recycle one regular file and require confirmation from Windows."""
+def recycle_record(path: Path) -> None:
+    """Recycle one record directory and require Windows confirmation."""
     path = path.absolute()
-    if not S_ISREG(path.lstat().st_mode):
-        raise PermissionError("只能回收普通文件。")
+    attributes = path.lstat()
+    if (attributes.st_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT
+            or not S_ISDIR(attributes.st_mode)):
+        raise PermissionError("只能回收普通文件夹。")
 
     try:
         import pythoncom
@@ -62,10 +64,10 @@ def recycle_file(path: Path) -> None:
             operation.DeleteItem(item, sink)
             operation.PerformOperations()
             if operation.GetAnyOperationsAborted() or not progress.recycled or path.exists():
-                raise PermissionError("Windows 未确认将文件移到回收站。")
+                raise PermissionError("Windows 未确认将记录移到回收站。")
         finally:
             # Release shell interfaces before leaving this request thread's COM apartment.
             operation = item = sink = None
             pythoncom.CoUninitialize()
     except (pywintypes.com_error, TypeError) as error:
-        raise PermissionError("Windows 无法安全回收这个文件。") from error
+        raise PermissionError("Windows 无法安全回收这份记录。") from error

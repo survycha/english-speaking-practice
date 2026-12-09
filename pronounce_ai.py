@@ -54,7 +54,7 @@ PROVIDERS = {
     "claude": Provider("Claude", {"claude-haiku-5-5": "Claude Haiku 5.5"}, "https://api.anthropic.com/v1/messages",
                        ("low", "medium", "high", "xhigh", "max"), "messages"),
     "gemini": Provider("Gemini", {"gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite"},
-                       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+                       "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
                        ("minimal", "low", "medium", "high"), "gemini"),
     "grok": Provider("Grok", {"grok-4.7": "Grok 4.7"}, "https://api.x.ai/v1/responses",
                      ("low", "medium", "high", "xhigh"), "responses"),
@@ -120,26 +120,28 @@ def _load_settings():
         raise AIError(422, "ai_settings.json 的顶层必须是 JSON 对象，请修正后重试。")
 
     legacy_model = settings.get("model")
-    stored_keyrings = settings.get("keyrings")
-    if not isinstance(stored_keyrings, dict):
-        old_keys = settings.get("keys")
+    if "keyrings" in settings:
+        stored_keyrings = settings["keyrings"]
+    else:
+        old_keys = settings.get("keys", {"deepseek": settings.get("api_key", "")})
         if not isinstance(old_keys, dict):
-            old_keys = {"deepseek": settings.get("api_key")}
-        stored_keyrings = {name: [key] for name, key in old_keys.items()}
+            raise AIError(422, "ai_settings.json 的 API Key 格式有误，请修正后重试。")
+        stored_keyrings = {name: [] if key in ("", None) else [key] for name, key in old_keys.items()}
+    if not isinstance(stored_keyrings, dict):
+        raise AIError(422, "ai_settings.json 的 API Key 格式有误，请修正后重试。")
     keyrings = {}
     stored_active = settings.get("active_keys")
     if not isinstance(stored_active, dict):
         stored_active = {}
     active_keys = {}
     for name, keys in stored_keyrings.items():
-        if name not in PROVIDERS or not isinstance(keys, list):
-            continue
-        valid_keys = list(dict.fromkeys(key for key in keys if _valid_key(key)))
-        if valid_keys:
-            keyrings[name] = valid_keys
+        if not isinstance(keys, list) or any(not _valid_key(key) for key in keys):
+            raise AIError(422, "ai_settings.json 的 API Key 格式有误，请修正后重试。")
+        if keys:
+            keyrings[name] = list(dict.fromkeys(keys))
             active = stored_active.get(name)
             selected_key = keys[active] if type(active) is int and 0 <= active < len(keys) else None
-            active_keys[name] = valid_keys.index(selected_key) if selected_key in valid_keys else 0
+            active_keys[name] = keyrings[name].index(selected_key) if selected_key in keyrings[name] else 0
 
     had_deepseek_model = isinstance(legacy_model, str) and legacy_model in PROVIDERS["deepseek"].models
     provider = settings.get("provider", "deepseek" if had_deepseek_model else "")
@@ -148,24 +150,39 @@ def _load_settings():
 
     efforts = settings.get("efforts")
     if not isinstance(efforts, dict):
-        efforts = {"deepseek": settings.get("effort")}
-    efforts = {name: effort for name, effort in efforts.items()
-               if name in PROVIDERS and effort in PROVIDERS[name].efforts}
+        legacy_effort = settings.get("effort")
+        efforts = {"deepseek": legacy_effort} if isinstance(legacy_effort, str) else {}
     models = settings.get("models")
     if not isinstance(models, dict):
-        models = {"deepseek": settings.get("deepseek_model", legacy_model)}
-    models = {name: model for name, model in models.items()
-              if name in PROVIDERS and isinstance(model, str) and model in PROVIDERS[name].models}
-    return {"keyrings": keyrings, "active_keys": active_keys, "provider": provider,
-            "efforts": efforts, "models": models}
+        legacy_model = settings.get("deepseek_model", legacy_model)
+        models = {"deepseek": legacy_model} if isinstance(legacy_model, str) else {}
+    # Unrecognized providers and settings can belong to a newer version.
+    # Preserve them on disk, while only registered providers can be selected or called.
+    for legacy_field in ("api_key", "keys", "model", "effort", "deepseek_model"):
+        settings.pop(legacy_field, None)
+    settings.update(keyrings=keyrings, active_keys=active_keys, provider=provider, efforts=efforts, models=models)
+    return settings
+
+
+def _selected_provider(settings):
+    provider = settings["provider"]
+    return provider if provider in PROVIDERS else ""
 
 
 def _preferred_model(settings, provider):
-    return settings["models"].get(provider, PROVIDERS[provider].default_model)
+    spec = PROVIDERS[provider]
+    model = settings["models"].get(provider)
+    return model if isinstance(model, str) and model in spec.models else spec.default_model
+
+
+def _preferred_effort(settings, provider):
+    spec = PROVIDERS[provider]
+    effort = settings["efforts"].get(provider)
+    return effort if isinstance(effort, str) and effort in spec.efforts else spec.default_effort
 
 
 def _settings_status(settings):
-    provider = settings["provider"]
+    provider = _selected_provider(settings)
     return {
         "configured": bool(provider),
         "provider": provider,
@@ -175,7 +192,7 @@ def _settings_status(settings):
                 "id": name, "label": spec.label, "configured": name in settings["keyrings"],
                 "model": _preferred_model(settings, name),
                 "models": [{"id": model, "label": label} for model, label in spec.models.items()],
-                "effort": settings["efforts"].get(name, spec.default_effort),
+                "effort": _preferred_effort(settings, name),
                 "efforts": [{"id": option, "label": EFFORTS[option]} for option in spec.efforts],
             }
             for name, spec in PROVIDERS.items()
@@ -224,7 +241,7 @@ def _save_settings(settings):
             prefix=".ai-settings-", suffix=".tmp", delete=False,
         ) as stream:
             staged = Path(stream.name)
-            json.dump(settings, stream, ensure_ascii=False, indent=2)
+            json.dump(settings, stream, indent=2)
             stream.write("\n")
         os.replace(staged, SETTINGS_PATH)
     finally:
@@ -360,7 +377,7 @@ def _configure_menu():
         _clear()
         current = _read_settings()
         configured = current["keyrings"]
-        selected = current["provider"]
+        selected = _selected_provider(current)
         print("选择想要使用的AI")
         selected_name = f"{PROVIDERS[selected].label} · API Key {current['active_keys'][selected] + 1}" if selected else "暂时不用"
         print(f"\n当前使用：{selected_name}")
@@ -525,7 +542,8 @@ def _completion(provider, model, effort, api_key, evidence):
     spec = PROVIDERS[provider]
     label = spec.label
     headers, payload = _request_parameters(provider, spec, model, effort, api_key, evidence)
-    request = Request(spec.url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"), headers=headers)
+    request = Request(spec.url.format(model=model), data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                      headers=headers)
     try:
         with build_opener(NoRedirect()).open(request, timeout=95) as response:
             body = response.read(512_001)
@@ -562,19 +580,19 @@ def _completion(provider, model, effort, api_key, evidence):
         text = text.strip()
         fence = JSON_FENCE.fullmatch(text)
         return json.loads(fence.group(1) if fence else text)
-    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+    except (AttributeError, KeyError, IndexError, RecursionError, TypeError, ValueError):
         raise AIError(502, f"{label} 尚未给出可读取的结果，请重试。") from None
 
 
 def generate_feedback(report, result, provider="", effort="", model=""):
     settings = _read_settings()
-    provider = provider or settings["provider"]
+    provider = provider or _selected_provider(settings)
     if not isinstance(provider, str) or (provider and provider not in PROVIDERS):
         raise AIError(400, "请选择列表里的 AI。")
     if provider not in settings["keyrings"]:
         raise AIError(409, "请先在「配置AI.cmd」中添加 API Key，再选择想用的 AI。")
     spec = PROVIDERS[provider]
-    effort = effort or settings["efforts"].get(provider, spec.default_effort)
+    effort = effort or _preferred_effort(settings, provider)
     if effort not in spec.efforts:
         raise AIError(400, f"请选择 {spec.label} 支持的推理强度。")
     model = model or _preferred_model(settings, provider)
@@ -594,6 +612,7 @@ def generate_feedback(report, result, provider="", effort="", model=""):
         raise AIError(502, f"{spec.label} 返回的评价内容不完整，请重试。") from None
     if (not 1 <= len(feedback) <= 4000 or task_type not in ("read_aloud", "question")
             or not 1 <= len(text) <= 500 or not re.search(r"[A-Za-z]", text) or not ENGLISH_PATTERN.fullmatch(text)
+            or re.search(r"[\ud800-\udfff]", feedback)
             or _redact(text, all_keys) != text
             or _redact(feedback, all_keys) != feedback):
         raise AIError(502, f"{spec.label} 未返回有效的英语练习，请重试。")

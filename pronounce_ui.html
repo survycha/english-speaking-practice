@@ -188,7 +188,7 @@
             <a class="recording-download" id="recording-download" download="recording.wav" hidden>下载本次录音</a>
             <div class="assess-controls">
               <button class="primary" id="assess-button" type="button" disabled>生成评估</button>
-              <label class="save-audio"><input id="save-wav" type="checkbox" checked>在 ZIP 中一起保存 WAV</label>
+              <label class="save-audio"><input id="save-wav" type="checkbox" checked>同时保存 WAV 录音</label>
             </div>
             <p class="hint model-note">首次评估可能需要联网下载模型，请耐心等待。</p>
           </div>
@@ -209,7 +209,7 @@
             </div>
           </div>
           <p class="status" id="practice-status" role="status">正在读取已保存记录……</p>
-          <ul class="practice-list" id="practice-list" aria-label="已保存的评估 ZIP" hidden></ul>
+          <ul class="practice-list" id="practice-list" aria-label="已保存的练习记录" hidden></ul>
           <template id="practice-template">
             <li class="practice-item">
               <div>
@@ -218,7 +218,7 @@
               </div>
               <div class="practice-actions">
                 <button type="button" data-action="view">查看</button>
-                <button type="button" data-action="open">打开</button>
+                <button type="button" data-action="export">导出</button>
                 <button type="button" data-action="delete">删除</button>
               </div>
             </li>
