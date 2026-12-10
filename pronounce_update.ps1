@@ -14,7 +14,7 @@ if ($Help) {
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$currentVersion = [version]'0.2.2'
+$currentVersion = [version]'0.2.3'
 $repository = 'survycha/english-speaking-practice'
 $releasePage = "https://github.com/$repository/releases/latest"
 $packageName = 'english-speaking-practice-windows.zip'

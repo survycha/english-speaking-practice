@@ -4,7 +4,7 @@
 
 ## 第一次练习
 
-从 [GitHub Releases](https://github.com/survycha/english-speaking-practice/releases) 下载 Windows ZIP。已安装的用户可双击 `检查更新.cmd` 查看版本。有新版时，可选择下载 ZIP，或在关闭练习工具后确认更新当前目录。原程序文件会备份。v0.2.1 用户可先从 v0.2.2 发布页下载过渡更新器，将里面的两个脚本解压到原来的安装目录，再双击「检查更新.cmd」。 [v0.2.2 下载](https://github.com/survycha/english-speaking-practice/releases/tag/v0.2.2)
+从 GitHub 下载一个 Windows ZIP，里面包含练习工具和「检查更新.cmd」。已有这个更新脚本的用户可直接运行它更新当前目录。v0.2.1 用户先关闭练习网页和后台，将同一个 ZIP 解压到原安装目录并替换同名程序文件，练习记录和设置会保留。 [下载 Windows ZIP](https://github.com/survycha/english-speaking-practice/releases/latest/download/english-speaking-practice-windows.zip)
 
 1. 安装 64 位 Python 3.10 至 3.13。把程序包解压到可写的文件夹，双击 `开始练习.cmd`。首次启动会联网安装依赖。看到 AI 配置提示时，可以输入 `N` 跳过。
 2. 浏览器打开后，允许页面使用麦克风。选「朗读模式」并填入英文原文，可以先播放英音或美音。想自己说一段，就选「自由模式」，也可以先填一道口语题。
